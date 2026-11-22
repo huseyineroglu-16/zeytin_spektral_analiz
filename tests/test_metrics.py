@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from main import run_pipeline
+from main import _print_summary, run_pipeline
 from src.io_utils import (
     EXPECTED_SHEETS,
     EXPECTED_VALID_BAND_COUNT,
@@ -18,9 +19,11 @@ from src.io_utils import (
     normalize_column_name,
     normalize_turkish_chars,
     parse_sample_column,
+    save_tables_excel_and_csv,
 )
 from src.metrics import (
     SPECTRAL_REGIONS,
+    TostConfig,
     apply_bh_fdr,
     compute_cumulative_and_distribution_tests,
     compute_friedman,
@@ -32,11 +35,13 @@ from src.metrics import (
     compute_tost_equivalence,
     compute_wilcoxon,
 )
+from src.plotting import plot_splice_control
 from src.preprocess import (
     PreprocessConfig,
     apply_savgol_df,
     apply_splice_correction_df,
     multiplicative_splice_correction,
+    savgol_smooth_blocks,
 )
 from src.scenarios import _apply_all_fdr_columns, run_scenario_1, run_scenario_2, run_scenario_3
 
@@ -275,30 +280,38 @@ def test_scenario_pair_counts_and_isolation_rules() -> None:
 
 @pytest.mark.skipif(not DATA_PATH.exists(), reason="Gerçek veri dosyası (Spektroradyometre_Verileri.xlsx) mevcut değil.")
 def test_full_pipeline_outputs_have_zero_nans(tmp_path: Path) -> None:
-    """Varsayılan fiziksel mod (p-değersiz) sıfır NaN, sıfır hipotez sütunu ve Ham vs Splice SAM üretmeli."""
+    """Varsayılan akış fiziksel metrikleri ve yalnızca Wilcoxon testini raporlar."""
     results = run_pipeline(
         input_path=DATA_PATH,
         output_dir=tmp_path,
         preprocess_config=PreprocessConfig(apply_splice=True, apply_savgol=False),
-        include_stat_tests=False,
         generate_plots=False,
     )
 
     assert results["excel_path"].exists()
     assert results["friedman"] is None
+    assert results["include_wilcoxon"] is True
     assert len(results["csv_paths"]) == len(results["tables"])
 
-    # Varsayılan modda hiçbir p-değeri / FDR / hipotez testi sekmesi veya sütunu bulunmamalı
-    forbidden_sheets = {"Friedman_Ozet", "S1_Matris_p_fdr", "S1_Matris_TOST_Sekil"}
+    forbidden_sheets = {"Friedman_Ozet", "S1_Matris_TOST_Sekil"}
     assert forbidden_sheets.isdisjoint(set(results["tables"].keys()))
 
-    forbidden_tokens = ("p_raw", "p_fdr", "wilcoxon", "anlamli", "tost_", "esdeger_", "ks_norm", "cvm_norm")
+    forbidden_tokens = ("tost_", "esdeger_", "ks_norm", "cvm_norm")
     for table_name, df in results["tables"].items():
         assert not df.isna().any().any(), f"Bellek tablosunda NaN bulundu: {table_name}"
         for col in df.columns:
             assert not any(tok in str(col) for tok in forbidden_tokens), (
-                f"Varsayılan p-değersiz modda beklenmeyen test sütunu: {table_name}.{col}"
+                f"Varsayılan modda beklenmeyen test sütunu: {table_name}.{col}"
             )
+
+    for name in ("S1_Ikili_Sonuclar", "S2_Mekansal_D2", "S2_Mekansal_D1", "S3_Zamansal", "Alt_Bolge_Detay"):
+        tbl = results["tables"][name]
+        assert {"wilcoxon_stat", "p_raw", "p_fdr", "anlamli_fdr_005"}.issubset(tbl.columns)
+        assert (tbl["anlamli_fdr_005"] == (tbl["p_fdr"] < 0.05)).all()
+
+    detail = results["tables"]["Alt_Bolge_Detay"]
+    for _, group in detail.groupby(["senaryo", "alt_grup", "spektral_bolge"]):
+        np.testing.assert_allclose(group["p_fdr"], apply_bh_fdr(group["p_raw"]), atol=0.0)
 
     # Ham vs Splice SAM duyarlılık tablosu ve 14x14 Medyan Fark matrisi doğrulaması
     ham_vs_spl = results["tables"]["Ham_vs_Splice_SAM"]
@@ -306,16 +319,18 @@ def test_full_pipeline_outputs_have_zero_nans(tmp_path: Path) -> None:
     assert {"sam_deg_ham", "sam_deg_splice", "sira_ham", "sira_splice"}.issubset(ham_vs_spl.columns)
 
     med_mat = results["tables"]["S1_Matris_Medyan_Fark"]
+    wilcoxon_mat = results["tables"]["S1_Matris_p_fdr"]
     for _, row in results["s1"].full_df.iterrows():
         ca, cb = str(row["cesit_a_etiket"]), str(row["cesit_b_etiket"])
         assert med_mat.loc[ca, cb] == pytest.approx(float(row["medyan_mutlak_fark"]), abs=1e-12)
+        assert wilcoxon_mat.loc[ca, cb] == row["p_fdr"]
 
     assert "medyan_mutlak_fark_ort" in results["tables"]["S2_AltGrup_Ozet"].columns
     assert "medyan_mutlak_fark_ort" in results["tables"]["Alt_Bolge_Ozet"].columns
 
     xl = pd.ExcelFile(results["excel_path"], engine="openpyxl")
     assert set(xl.sheet_names) == set(results["tables"].keys())
-    for expected_sheet in ("Ham_vs_Splice_SAM", "S1_Matris_Medyan_Fark", "S1_Matris_CDF_KS"):
+    for expected_sheet in ("Ham_vs_Splice_SAM", "S1_Matris_Medyan_Fark", "S1_Matris_CDF_KS", "S1_Matris_p_fdr"):
         assert expected_sheet in xl.sheet_names
     for sheet in xl.sheet_names:
         df_disk = pd.read_excel(results["excel_path"], sheet_name=sheet, engine="openpyxl")
@@ -324,20 +339,26 @@ def test_full_pipeline_outputs_have_zero_nans(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(not DATA_PATH.exists(), reason="Gerçek veri dosyası (Spektroradyometre_Verileri.xlsx) mevcut değil.")
 def test_full_pipeline_optional_stat_tests_mode(tmp_path: Path) -> None:
-    """Opsiyonel --include-stat-tests modu açıldığında Friedman/CvM-KS/TOST BH-FDR tutarlı ve sıfır NaN olmalı."""
+    """Opsiyonel modda TOST kararları seçilen ham ve BH-FDR eşik değerini kullanır."""
+    alpha = 0.001
     results = run_pipeline(
         input_path=DATA_PATH,
         output_dir=tmp_path,
         preprocess_config=PreprocessConfig(apply_splice=True, apply_savgol=False),
+        tost_config=TostConfig(alpha=alpha),
         include_stat_tests=True,
+        include_wilcoxon=False,
         generate_plots=False,
     )
 
     assert results["friedman"] is not None
+    assert results["include_wilcoxon"] is True
     for tbl_key in ("S1_Ikili_Sonuclar", "S2_Mekansal_D2", "S2_Mekansal_D1", "S3_Zamansal", "Alt_Bolge_Detay"):
         tbl = results["tables"][tbl_key]
-        assert (tbl["esdeger_genlik_005"] == (tbl["tost_genlik_p_fdr"] < 0.05)).all()
-        assert (tbl["esdeger_sekil_005"] == (tbl["tost_sekil_p_fdr"] < 0.05)).all()
+        assert (tbl["tost_alpha"] == alpha).all()
+        for kind in ("genlik", "sekil"):
+            assert (tbl[f"esdeger_{kind}_raw_005"] == (tbl[f"tost_{kind}_p"] < alpha)).all()
+            assert (tbl[f"esdeger_{kind}_005"] == (tbl[f"tost_{kind}_p_fdr"] < alpha)).all()
 
     tost_mat = results["tables"]["S1_Matris_TOST_Sekil"]
     for _, row in results["s1"].full_df.iterrows():
@@ -633,3 +654,224 @@ def test_tost_decision_flags_follow_bh_fdr() -> None:
     assert bool(out.loc[1, "esdeger_sekil_005"]) is False
     assert (out["esdeger_genlik_005"] == (out["tost_genlik_p_fdr"] < 0.05)).all()
     assert (out["esdeger_sekil_005"] == (out["tost_sekil_p_fdr"] < 0.05)).all()
+
+
+# ---------------------------------------------------------------------------
+# 7. Regresyon Testleri (Güvenli Temizlik, Detektör-İzole SavGol,
+#    apply_splice=False, TOST Yerel Ayrışma Koruması, Eski Konumsal İmza)
+# ---------------------------------------------------------------------------
+
+
+def test_tost_rejects_localized_200_band_divergence() -> None:
+    """200 bantta ±0.03 ayrışan iki eğri ne genlik ne şekil açısından eşdeğer sayılmamalıdır."""
+    wv = np.arange(350, 2501, dtype=np.float64)
+    a = 0.25 + 0.10 * np.sin((wv - 350.0) / 300.0)
+    b = a.copy()
+    # 200 geçerli bantta (450–649 nm) dengeli ±0.03 yerel ayrışma
+    b[(wv >= 450) & (wv < 550)] += 0.03
+    b[(wv >= 550) & (wv < 650)] -= 0.03
+
+    wv_mask = get_water_vapor_mask(wv)
+    a[wv_mask] = np.nan
+    b[wv_mask] = np.nan
+
+    res = compute_tost_equivalence(a, b, wavelengths=wv, delta_abs=0.01, delta_rel=0.05)
+    assert res["q95_mutlak_fark"] == pytest.approx(0.03, abs=1e-6)
+    assert res["q95_goreli_fark"] > 0.05
+    assert res["tost_tail_abs_p"] > 0.05
+    assert res["tost_tail_rel_p"] > 0.05
+    assert res["tost_genlik_p"] > 0.05
+    assert res["tost_sekil_p"] > 0.05
+    assert res["esdeger_genlik_005"] is False
+    assert res["esdeger_sekil_005"] is False
+
+
+def test_tost_uses_same_tail_test_at_zero_exceedances() -> None:
+    a = np.linspace(0.2, 0.4, 58)
+    expected_tail_p = 0.95 ** len(a)
+    for b in (a, a + 1e-8 * np.sin(np.arange(len(a)))):
+        result = compute_tost_equivalence(a, b)
+        assert result["tost_tail_abs_p"] == pytest.approx(expected_tail_p)
+        assert result["tost_tail_rel_p"] == pytest.approx(expected_tail_p)
+        assert result["esdeger_genlik_005"] is False
+        assert result["esdeger_sekil_005"] is False
+
+
+def test_savgol_splits_at_detector_boundary_no_smearing() -> None:
+    """Savitzky-Golay filtresi 1000–1001 nm VNIR/SWIR1 detektör sınırını çapraz yumuşatmamalıdır."""
+    wv = np.arange(350, 2501, dtype=np.float64)
+    r = np.where(wv <= 1000, 0.20, 0.40).astype(np.float64)
+    wv_mask = get_water_vapor_mask(wv)
+    r[wv_mask] = np.nan
+
+    smoothed = savgol_smooth_blocks(wv, r, window_length=11, polyorder=2)
+    assert smoothed[wv == 1000][0] == pytest.approx(0.20, abs=1e-12)
+    assert smoothed[wv == 1001][0] == pytest.approx(0.40, abs=1e-12)
+    assert np.all(np.isnan(smoothed[wv_mask]))
+
+
+def test_splice_control_labels_configured_junction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wv = np.arange(950, 1040)
+    raw = pd.DataFrame({"enstitu_erkence_d2": np.where(wv <= 990, 0.25, 0.30)}, index=wv)
+    spliced, validation = apply_splice_correction_df(raw, "S1_Cesitler_Arasi", junction_nm=990)
+    assert validation.at[0, "r_990_once"] == pytest.approx(0.25)
+    assert validation.at[0, "r_991"] == pytest.approx(0.30)
+
+    def check_figure(figure, *args, **kwargs):
+        spectrum, zoom, jumps = figure.axes
+        np.testing.assert_array_equal(spectrum.lines[2].get_xdata(), [990.5, 990.5])
+        assert "990 → 991 nm" in zoom.get_title()
+        assert zoom.get_xlim() == (955, 1025)
+        assert "r[991] − r[990]" in jumps.get_ylabel()
+
+    monkeypatch.setattr("matplotlib.figure.Figure.savefig", check_figure)
+    plot_splice_control(raw, spliced, validation, tmp_path / "splice.png", junction_nm=990)
+
+
+def test_run_pipeline_legacy_positional_signature() -> None:
+    """5. konumsal parametre `generate_plots`, `include_stat_tests` ise yalnızca anahtar sözcük olmalıdır."""
+    sig = inspect.signature(run_pipeline)
+    params = list(sig.parameters.values())
+    assert params[4].name == "generate_plots"
+    assert params[4].kind == inspect.Parameter.POSITIONAL_OR_KEYWORD
+    assert sig.parameters["include_stat_tests"].kind == inspect.Parameter.KEYWORD_ONLY
+    assert sig.parameters["include_stat_tests"].default is False
+
+
+@pytest.mark.skipif(not DATA_PATH.exists(), reason="Gerçek veri dosyası (Spektroradyometre_Verileri.xlsx) mevcut değil.")
+def test_legacy_positional_call_disables_plots_without_enabling_stats(tmp_path: Path) -> None:
+    """5 konumsal argümanla `False` verildiğinde grafikler kapanmalı, istatistik modu kapalı kalmalıdır."""
+    results = run_pipeline(
+        DATA_PATH,
+        tmp_path,
+        PreprocessConfig(apply_splice=True, apply_savgol=False),
+        None,
+        False,
+    )
+    assert results["include_stat_tests"] is False
+    assert results["include_wilcoxon"] is True
+    assert results["friedman"] is None
+    assert results["figure_paths"] == []
+
+
+@pytest.mark.skipif(not DATA_PATH.exists(), reason="Gerçek veri dosyası (Spektroradyometre_Verileri.xlsx) mevcut değil.")
+def test_unrelated_csv_and_png_files_preserved_on_cleanup(tmp_path: Path) -> None:
+    """Çıktı temizliği yalnızca programın bilinen dosyalarını silmeli, ilgisiz CSV/PNG'leri korumalıdır."""
+    tables_dir = tmp_path / "tables"
+    figures_dir = tmp_path / "figures"
+    tables_dir.mkdir(parents=True, exist_ok=True)
+    figures_dir.mkdir(parents=True, exist_ok=True)
+
+    user_csv = tables_dir / "kullanici_notlari.csv"
+    user_csv.write_text("col\n123\n", encoding="utf-8")
+    stale_csv = tables_dir / "Friedman_Ozet.csv"
+    stale_csv.write_text("stale\n1\n", encoding="utf-8")
+
+    user_png = figures_dir / "kullanici_grafigi.png"
+    user_png.write_bytes(b"NOT_A_MANAGED_FIGURE")
+    stale_png = figures_dir / "11_tost_esdegerlik_ozeti.png"
+    stale_png.write_bytes(b"STALE_FIGURE")
+
+    run_pipeline(
+        input_path=DATA_PATH,
+        output_dir=tmp_path,
+        preprocess_config=PreprocessConfig(apply_splice=True, apply_savgol=False),
+        generate_plots=True,
+        include_stat_tests=False,
+    )
+
+    assert user_csv.exists() and user_csv.read_text(encoding="utf-8") == "col\n123\n"
+    assert user_png.exists() and user_png.read_bytes() == b"NOT_A_MANAGED_FIGURE"
+    assert not stale_csv.exists()
+    assert not stale_png.exists()
+
+
+@pytest.mark.parametrize("locked_name", ["tum_senaryolar_ozet.xlsx", "S1_Ikili_Sonuclar.csv"])
+def test_failed_table_publish_preserves_previous_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, locked_name: str
+) -> None:
+    previous = {
+        "tum_senaryolar_ozet.xlsx": b"previous workbook",
+        "S1_Ikili_Sonuclar.csv": b"previous table",
+        "Friedman_Ozet.csv": b"previous optional table",
+    }
+    for name, content in previous.items():
+        (tmp_path / name).write_bytes(content)
+
+    replace = Path.replace
+
+    def replace_unless_locked(source: Path, destination: Path) -> Path:
+        if destination == tmp_path / locked_name:
+            raise PermissionError("Kilitli çıktı")
+        return replace(source, destination)
+
+    monkeypatch.setattr(Path, "replace", replace_unless_locked)
+    with pytest.raises(PermissionError, match="Kilitli çıktı"):
+        save_tables_excel_and_csv({"S1_Ikili_Sonuclar": pd.DataFrame({"sam_deg": [1.0]})}, tmp_path)
+
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == previous
+
+
+@pytest.mark.skipif(not DATA_PATH.exists(), reason="Gerçek veri dosyası (Spektroradyometre_Verileri.xlsx) mevcut değil.")
+def test_raw_vs_splice_isolated_from_savgol(tmp_path: Path) -> None:
+    """Ham_vs_Splice_SAM tablosu yalnızca splice etkisini ölçmeli, Savitzky-Golay etkisini karıştırmamalıdır."""
+    res_sg_only = run_pipeline(
+        input_path=DATA_PATH,
+        output_dir=tmp_path / "sg_only",
+        preprocess_config=PreprocessConfig(apply_splice=False, apply_savgol=True),
+        generate_plots=False,
+        include_wilcoxon=False,
+    )
+    assert "p_fdr" not in res_sg_only["s1"].full_df.columns
+    assert "S1_Matris_p_fdr" not in res_sg_only["tables"]
+    tbl_sg_only = res_sg_only["tables"]["Ham_vs_Splice_SAM"]
+    assert float(tbl_sg_only["abs_sam_deg_fark"].max()) == pytest.approx(0.0, abs=1e-12)
+    assert (tbl_sg_only["sira_degisimi"] == 0).all()
+
+    res_spl_no_sg = run_pipeline(
+        input_path=DATA_PATH,
+        output_dir=tmp_path / "spl_no_sg",
+        preprocess_config=PreprocessConfig(apply_splice=True, apply_savgol=False),
+        generate_plots=False,
+    )
+    res_spl_with_sg = run_pipeline(
+        input_path=DATA_PATH,
+        output_dir=tmp_path / "spl_with_sg",
+        preprocess_config=PreprocessConfig(apply_splice=True, apply_savgol=True),
+        generate_plots=False,
+    )
+    np.testing.assert_allclose(
+        res_spl_no_sg["tables"]["Ham_vs_Splice_SAM"]["sam_deg_splice"].to_numpy(),
+        res_spl_with_sg["tables"]["Ham_vs_Splice_SAM"]["sam_deg_splice"].to_numpy(),
+        atol=1e-12,
+    )
+
+
+@pytest.mark.skipif(not DATA_PATH.exists(), reason="Gerçek veri dosyası (Spektroradyometre_Verileri.xlsx) mevcut değil.")
+def test_apply_splice_false_plots_and_summary_do_not_crash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """apply_splice=False ile grafik üretimi ve konsol özeti KeyError vermeden tamamlanmalıdır."""
+    results = run_pipeline(
+        input_path=DATA_PATH,
+        output_dir=tmp_path,
+        preprocess_config=PreprocessConfig(apply_splice=False, apply_savgol=False),
+        generate_plots=True,
+    )
+    _print_summary(results)
+    captured = capsys.readouterr().out
+    assert "Splice Doğrulama: Kapalı" in captured
+    assert "Wilcoxon (p_fdr < 0,05)" in captured
+
+    fig_names = {p.name for p in results["figure_paths"]}
+    assert "01_splice_duzeltme_kontrol.png" not in fig_names
+    assert len(results["figure_paths"]) == 8
+
+    # Doğrudan plot_splice_control çağrısı boş DataFrame ile de KeyError fırlatmamalı
+    fallback_png = plot_splice_control(
+        raw_df_s1=results["raw_sheets"]["S1_Cesitler_Arasi"],
+        corr_df_s1=results["corr_sheets"]["S1_Cesitler_Arasi"],
+        splice_val_df=pd.DataFrame(),
+        output_path=tmp_path / "direct_fallback.png",
+    )
+    assert fallback_png.exists()

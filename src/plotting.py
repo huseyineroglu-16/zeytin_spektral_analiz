@@ -18,9 +18,26 @@ import seaborn as sns
 
 from src.io_utils import WATER_VAPOR_RANGES, parse_sample_column
 from src.metrics import DEFAULT_SID_EPS, SPECTRAL_REGIONS, TostConfig
+from src.preprocess import SPLICE_JUNCTION_NM, SPLICE_JUMP_THRESHOLD
 from src.scenarios import Scenario1Result, Scenario2Result, Scenario3Result
 
 DPI_PUBLICATION: int = 300
+
+KNOWN_FIGURE_FILES: frozenset[str] = frozenset(
+    {
+        "01_splice_duzeltme_kontrol.png",
+        "02_s1_spektral_egriler.png",
+        "03_s1_isi_haritasi_sam.png",
+        "04_s1_isi_haritasi_medyan_fark.png",
+        "05_s1_isi_haritasi_sid.png",
+        "06_s1_isi_haritasi_scm.png",
+        "07_s2_mekansal_tutarlilik.png",
+        "08_s3_zamansal_kayma.png",
+        "09_spektral_fark_grafigi.png",
+        "10_kumulatif_spektrum_ve_cvm_ks.png",
+        "11_tost_esdegerlik_ozeti.png",
+    }
+)
 
 
 def _configure_style() -> None:
@@ -92,32 +109,91 @@ def _clean_axes(ax: plt.Axes) -> None:
     ax.grid(True, alpha=0.5)
 
 
+def _build_fallback_s1_splice_val(
+    raw_df_s1: pd.DataFrame,
+    corr_df_s1: pd.DataFrame,
+    junction_nm: int = SPLICE_JUNCTION_NM,
+) -> pd.DataFrame:
+    """`splice_val_df` boş geldiğinde S1 ham/işlenmiş eğrilerden doğrudan sıçrama tanısı üretir."""
+    wv = raw_df_s1.index.to_numpy(dtype=np.float64)
+    idx0 = np.where(wv == junction_nm)[0]
+    idx1 = np.where(wv == junction_nm + 1)[0]
+    if len(idx0) != 1 or len(idx1) != 1:
+        raise ValueError(
+            f"Splice kontrol grafiği için {junction_nm} ve {junction_nm + 1} nm bantları bulunamadı."
+        )
+    i0, i1 = int(idx0[0]), int(idx1[0])
+    rows: list[dict[str, object]] = []
+    for col in raw_df_s1.columns:
+        r0 = float(raw_df_s1[col].iloc[i0])
+        r1 = float(raw_df_s1[col].iloc[i1])
+        c0 = float(corr_df_s1[col].iloc[i0])
+        c1 = float(corr_df_s1[col].iloc[i1])
+        jump_before = r1 - r0
+        jump_after = c1 - c0
+        ratio = (c0 / r0) if r0 != 0.0 else 1.0
+        rows.append(
+            {
+                "senaryo_sekmesi": "S1_Cesitler_Arasi",
+                "ornek_adi": col,
+                "deadband_esigi": 0.0,
+                "splice_uygulandi": not np.isclose(ratio, 1.0, atol=1e-12),
+                "duzeltme_katsayisi": ratio,
+                "sicrama_once": jump_before,
+                "abs_sicrama_once": abs(jump_before),
+                "sicrama_sonra": jump_after,
+                "abs_sicrama_sonra": abs(jump_after),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 def plot_splice_control(
     raw_df_s1: pd.DataFrame,
     corr_df_s1: pd.DataFrame,
-    splice_val_df: pd.DataFrame,
+    splice_val_df: pd.DataFrame | None,
     output_path: str | Path,
     sample_col: str = "enstitu_erkence_d2",
+    *,
+    junction_nm: int = SPLICE_JUNCTION_NM,
 ) -> Path:
     """1. Splice düzeltmesi öncesi/sonrası kontrol grafiği (özellikle enstitu_erkence_d2)."""
     _configure_style()
     out_file = Path(output_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
 
-    s1_val = (
-        splice_val_df[splice_val_df["senaryo_sekmesi"] == "S1_Cesitler_Arasi"]
-        .copy()
-        .sort_values("abs_sicrama_once", ascending=False)
+    has_valid_table = (
+        splice_val_df is not None
+        and not splice_val_df.empty
+        and {"senaryo_sekmesi", "ornek_adi", "abs_sicrama_once", "abs_sicrama_sonra"}.issubset(
+            splice_val_df.columns
+        )
     )
-    if sample_col not in raw_df_s1.columns:
+    if has_valid_table:
+        s1_val = splice_val_df[splice_val_df["senaryo_sekmesi"] == "S1_Cesitler_Arasi"].copy()
+    else:
+        s1_val = pd.DataFrame()
+
+    if s1_val.empty:
+        s1_val = _build_fallback_s1_splice_val(raw_df_s1, corr_df_s1, junction_nm)
+
+    s1_val = s1_val.sort_values("abs_sicrama_once", ascending=False)
+    if sample_col not in raw_df_s1.columns or sample_col not in set(s1_val["ornek_adi"]):
         sample_col = str(s1_val["ornek_adi"].iloc[0])
 
     wv = raw_df_s1.index.to_numpy()
     raw_spec = raw_df_s1[sample_col].to_numpy()
     corr_spec = corr_df_s1[sample_col].to_numpy()
     meta = parse_sample_column(sample_col)
+    next_nm = junction_nm + 1
+    reference_nm = junction_nm + 2
+    transition_nm = junction_nm + 0.5
+    zoom_min, zoom_max = junction_nm - 35, junction_nm + 35
 
     sample_row = s1_val[s1_val["ornek_adi"] == sample_col].iloc[0]
+    splice_any_applied = (
+        bool(s1_val["splice_uygulandi"].any()) if "splice_uygulandi" in s1_val.columns else True
+    )
 
     fig = plt.figure(figsize=(14.5, 9.6))
     gs = gridspec.GridSpec(2, 2, height_ratios=[1.05, 1.0], hspace=0.34, wspace=0.22)
@@ -127,7 +203,13 @@ def plot_splice_control(
     _shade_water_vapor(ax0, add_legend_label=True)
     ax0.plot(wv, raw_spec, color="#C0392B", lw=1.4, ls="--", label="Düzeltme Öncesi (Ham)", zorder=3)
     ax0.plot(wv, corr_spec, color="#1B4F72", lw=1.6, ls="-", label="Splice Düzeltmesi Sonrası", zorder=4)
-    ax0.axvline(1000.5, color="#D97706", lw=1.1, ls=":", label="VNIR → SWIR1 Geçişi (1000/1001 nm)")
+    ax0.axvline(
+        transition_nm,
+        color="#D97706",
+        lw=1.1,
+        ls=":",
+        label=f"VNIR → SWIR1 Geçişi ({junction_nm}/{next_nm} nm)",
+    )
     ax0.set_xlim(350, 2500)
     ax0.set_xlabel("Dalga Boyu (nm)")
     ax0.set_ylabel("Reflektans (0–1)")
@@ -135,26 +217,30 @@ def plot_splice_control(
     _clean_axes(ax0)
     ax0.legend(loc="upper right", frameon=True, facecolor="white", framealpha=0.92, fontsize=8.5)
 
-    # Panel B: 965-1035 nm yakınlaştırma
+    # Panel B: Dedektör sınırının çevresini yakınlaştır
     ax1 = fig.add_subplot(gs[0, 1])
-    zoom_mask = (wv >= 965) & (wv <= 1035)
+    zoom_mask = (wv >= zoom_min) & (wv <= zoom_max)
     wv_z = wv[zoom_mask]
     ax1.plot(wv_z, raw_spec[zoom_mask], color="#C0392B", lw=1.8, ls="--", label="Düzeltme Öncesi")
     ax1.plot(wv_z, corr_spec[zoom_mask], color="#1B4F72", lw=2.0, ls="-", label="Düzeltme Sonrası")
 
-    # 1000, 1001, 1002 nm noktalarını vurgula
-    for nm, col_pt, lbl in [(1000, "#C0392B", None), (1001, "#047857", "Referans 1001–1002 nm"), (1002, "#047857", None)]:
+    # Sınır bandını ve iki referans bandını vurgula
+    for nm, lbl in (
+        (junction_nm, None),
+        (next_nm, f"Referans {next_nm}–{reference_nm} nm"),
+        (reference_nm, None),
+    ):
         idx_nm = int(np.where(wv == nm)[0][0])
-        if nm == 1000:
+        if nm == junction_nm:
             ax1.scatter([nm], [raw_spec[idx_nm]], color="#C0392B", s=45, zorder=5)
             ax1.scatter([nm], [corr_spec[idx_nm]], color="#1B4F72", s=48, zorder=6)
         else:
-            ax1.scatter([nm], [corr_spec[idx_nm]], color=col_pt, s=48, zorder=6, label=lbl)
+            ax1.scatter([nm], [corr_spec[idx_nm]], color="#047857", s=48, zorder=6, label=lbl)
 
-    ax1.axvline(1000.5, color="#D97706", lw=1.1, ls=":")
+    ax1.axvline(transition_nm, color="#D97706", lw=1.1, ls=":")
     info_text = (
-        f"Önce Δ(1001−1000): {sample_row['sicrama_once']:+.5f}\n"
-        f"Sonra Δ(1001−1000): {sample_row['sicrama_sonra']:+.5f}\n"
+        f"Önce Δ({next_nm}−{junction_nm}): {sample_row['sicrama_once']:+.5f}\n"
+        f"Sonra Δ({next_nm}−{junction_nm}): {sample_row['sicrama_sonra']:+.5f}\n"
         f"Çarpan Oranı (ratio): {sample_row['duzeltme_katsayisi']:.5f}"
     )
     ax1.text(
@@ -166,14 +252,14 @@ def plot_splice_control(
         family="monospace",
         bbox=dict(boxstyle="round,pad=0.45", facecolor="#FFFBEB", edgecolor="#D97706", alpha=0.95),
     )
-    ax1.set_xlim(965, 1035)
+    ax1.set_xlim(zoom_min, zoom_max)
     ax1.set_xlabel("Dalga Boyu (nm)")
     ax1.set_ylabel("Reflektans (0–1)")
-    ax1.set_title("(b) 1000 → 1001 nm Dedektör Geçiş Bölgesi Yakınlaştırması")
+    ax1.set_title(f"(b) {junction_nm} → {next_nm} nm Dedektör Geçiş Bölgesi Yakınlaştırması")
     _clean_axes(ax1)
     ax1.legend(loc="upper left", frameon=True, facecolor="white", framealpha=0.92, fontsize=8.5)
 
-    # Panel C: S1 içindeki tüm örneklerin düzeltme öncesi vs sonrası |Δ(1000->1001 nm)| karşılaştırması
+    # Panel C: S1 örneklerinin düzeltme öncesi ve sonrası sıçramaları
     ax2 = fig.add_subplot(gs[1, :])
     labels = [parse_sample_column(c).cultivar_label for c in s1_val["ornek_adi"]]
     x = np.arange(len(labels))
@@ -185,7 +271,7 @@ def plot_splice_control(
         width=width,
         color="#E74C3C",
         alpha=0.88,
-        label="|Δ(1000→1001 nm)| Düzeltme Öncesi",
+        label=f"|Δ({junction_nm}→{next_nm} nm)| Düzeltme Öncesi",
     )
     ax2.bar(
         x + width / 2,
@@ -193,9 +279,15 @@ def plot_splice_control(
         width=width,
         color="#1B4F72",
         alpha=0.92,
-        label="|Δ(1000→1001 nm)| Düzeltme Sonrası",
+        label=f"|Δ({junction_nm}→{next_nm} nm)| Düzeltme Sonrası",
     )
-    ax2.axhline(0.001, color="#047857", lw=1.2, ls=":", label="Doğrulama Eşiği (0.001)")
+    ax2.axhline(
+        SPLICE_JUMP_THRESHOLD,
+        color="#047857",
+        lw=1.2,
+        ls=":",
+        label=f"Doğrulama Eşiği ({SPLICE_JUMP_THRESHOLD:g})",
+    )
     if "deadband_esigi" in s1_val.columns:
         db_val = float(s1_val["deadband_esigi"].iloc[0])
         if db_val > 0.0:
@@ -210,7 +302,7 @@ def plot_splice_control(
     # Eşik üstündeki en yüksek 3 sıçramayı etiketle
     for bar in bars_before[:3]:
         h = bar.get_height()
-        if h >= 0.001:
+        if h >= SPLICE_JUMP_THRESHOLD:
             ax2.text(
                 bar.get_x() + bar.get_width() / 2,
                 h + max(float(s1_val["abs_sicrama_once"].max()) * 0.018, 0.0005),
@@ -224,12 +316,17 @@ def plot_splice_control(
 
     ax2.set_xticks(x)
     ax2.set_xticklabels(labels, rotation=28, ha="right")
-    ax2.set_ylabel("Mutlak Sıçrama |r[1001] − r[1000]|")
+    ax2.set_ylabel(f"Mutlak Sıçrama |r[{next_nm}] − r[{junction_nm}]|")
     ax2.set_title("(c) Senaryo 1 Çeşitlerinde Splice Düzeltmesi Öncesi ve Sonrası Sıçrama Büyüklükleri")
     _clean_axes(ax2)
     ax2.legend(loc="upper right", frameon=True, facecolor="white", framealpha=0.92)
 
-    fig.suptitle("ASD VNIR → SWIR1 Çarpımsal Splice Düzeltmesi Doğrulama ve Kontrol Grafiği", y=0.985)
+    suptitle_txt = (
+        "ASD VNIR → SWIR1 Çarpımsal Splice Düzeltmesi Doğrulama ve Kontrol Grafiği"
+        if splice_any_applied
+        else "ASD VNIR → SWIR1 Dedektör Geçişi Kontrol Grafiği (Splice Düzeltmesi Kapalı)"
+    )
+    fig.suptitle(suptitle_txt, y=0.985)
     fig.savefig(out_file, dpi=DPI_PUBLICATION, bbox_inches="tight")
     plt.close(fig)
     return out_file
@@ -416,13 +513,14 @@ def plot_s2_spatial_consistency(
     pretty_labels = [f"{g}\n(n={counts[g]})" for g in group_order]
     period_palette = {"Dönem II (S2_D2)": "#2563EB", "Dönem I (S2_D1)": "#EA580C"}
 
-    fig = plt.figure(figsize=(15.5, 11.0))
-    gs = gridspec.GridSpec(2, 6, height_ratios=[1.05, 1.0], hspace=0.38, wspace=0.52)
+    fig = plt.figure(figsize=(20.5, 11.0))
+    gs = gridspec.GridSpec(2, 8, height_ratios=[1.05, 1.0], hspace=0.38, wspace=0.52)
 
     metric_specs = [
         ("sam_deg", "SAM (Derece, °)", "(a) Mekânsal SAM Karşılaştırması", gs[0, 0:2]),
         ("medyan_mutlak_fark", "Medyan |ΔR| (Reflektans)", "(b) Mekânsal Medyan |ΔR| Karşılaştırması", gs[0, 2:4]),
-        ("scm", "SCM (Pearson r)", "(c) Mekânsal SCM Karşılaştırması", gs[0, 4:6]),
+        ("sid", "SID (Simetrik KL Iraksaması)", "(c) Mekânsal SID Karşılaştırması", gs[0, 4:6]),
+        ("scm", "SCM (Pearson r)", "(d) Mekânsal SCM Karşılaştırması", gs[0, 6:8]),
     ]
 
     for col_name, y_label, title, spec in metric_specs:
@@ -507,8 +605,8 @@ def plot_s2_spatial_consistency(
     }
 
     d2_cultivars = list(s2_d2.summary_df["cesit"].tolist())[:2]
-    bottom_specs = [gs[1, 0:3], gs[1, 3:6]]
-    panel_letters = ["(d)", "(e)"]
+    bottom_specs = [gs[1, 0:4], gs[1, 4:8]]
+    panel_letters = ["(e)", "(f)"]
 
     for panel_idx, cultivar_key in enumerate(d2_cultivars):
         ax = fig.add_subplot(bottom_specs[panel_idx])
@@ -563,24 +661,24 @@ def plot_s3_temporal_shift(
     total_rows = 1 + n_curve_rows
     fig_height = 8.8 if n_curve_rows == 1 else 4.2 * total_rows
 
-    fig = plt.figure(figsize=(15.5, fig_height))
+    fig = plt.figure(figsize=(20.5, fig_height))
     height_ratios = [1.0] + [1.05] * n_curve_rows
-    gs = gridspec.GridSpec(total_rows, 3, height_ratios=height_ratios, hspace=0.48, wspace=0.28)
+    gs = fig.add_gridspec(total_rows, 1, height_ratios=height_ratios, hspace=0.48)
 
-    use_stat_tags = include_stat_tests and ("anlamli_fdr_005" in df_s3.columns)
-    if use_stat_tags:
-        bar_colors = ["#1D4ED8" if sig else "#94A3B8" for sig in df_s3["anlamli_fdr_005"]]
-    else:
-        bar_colors = ["#1D4ED8"] * n_pairs
+    # Wilcoxon p-değerleri spektral eğri panellerindeki bilgi kutularında gösterilir.
+    show_exploratory_p = include_stat_tests and ("p_fdr" in df_s3.columns)
+    bar_colors = ["#1D4ED8"] * n_pairs
 
     bar_specs = [
-        ("sam_deg", "SAM (Derece, °)", "(a) Zamansal SAM Kayması", "{:.2f}°", 0),
-        ("medyan_mutlak_fark", "Medyan |ΔR| (Reflektans)", "(b) Zamansal Medyan |ΔR|", "{:.4f}", 1),
-        ("scm", "SCM (Pearson r)", "(c) Zamansal SCM Korelasyonu", "{:.4f}", 2),
+        ("sam_deg", "SAM (Derece, °)", "(a) Zamansal SAM Kayması", "{:.2f}°"),
+        ("medyan_mutlak_fark", "Medyan |ΔR| (Reflektans)", "(b) Zamansal Medyan |ΔR|", "{:.4f}"),
+        ("sid", "SID (Simetrik KL Iraksaması)", "(c) Zamansal SID Karşılaştırması", "{:.5f}"),
+        ("scm", "SCM (Pearson r)", "(d) Zamansal SCM Korelasyonu", "{:.4f}"),
     ]
+    bar_grid = gs[0].subgridspec(1, len(bar_specs), wspace=0.28)
 
-    for col_name, x_label, title, fmt_str, col_idx in bar_specs:
-        ax = fig.add_subplot(gs[0, col_idx])
+    for col_idx, (col_name, x_label, title, fmt_str) in enumerate(bar_specs):
+        ax = fig.add_subplot(bar_grid[0, col_idx])
         vals = df_s3[col_name].to_numpy(dtype=np.float64)
         bars = ax.barh(y_pos, vals, color=bar_colors, edgecolor="#1E293B", linewidth=0.7, height=0.58)
         ax.set_yticks(y_pos)
@@ -602,36 +700,24 @@ def plot_s3_temporal_shift(
             ax.set_xlim(0.0, max_v * 1.38)
             pad = max_v * 0.025
 
-        sig_flags = df_s3["anlamli_fdr_005"].tolist() if use_stat_tags else [False] * n_pairs
-        for bar, val, is_sig in zip(bars, vals, sig_flags):
-            suffix = (" *" if is_sig else " (a.d.)") if use_stat_tags else ""
+        for bar, val in zip(bars, vals):
             ax.text(
                 val + pad,
                 bar.get_y() + bar.get_height() / 2.0,
-                fmt_str.format(val) + suffix,
+                fmt_str.format(val),
                 va="center",
                 ha="left",
                 fontsize=8.3,
-                fontweight="bold" if (use_stat_tags and is_sig) else "normal",
+                fontweight="normal",
                 color="#0F172A",
             )
 
-    # Üst lejand
-    combined_handles = []
-    if use_stat_tags:
-        combined_handles.extend(
-            [
-                plt.Rectangle((0, 0), 1, 1, facecolor="#1D4ED8", edgecolor="#1E293B", label="* p_fdr < 0.05 (Anlamlı)"),
-                plt.Rectangle((0, 0), 1, 1, facecolor="#94A3B8", edgecolor="#1E293B", label="a.d. (p_fdr ≥ 0.05)"),
-            ]
-        )
-    combined_handles.extend(
-        [
-            plt.Line2D([0], [0], color="#EA580C", lw=1.8, ls="--", label="Dönem I (d1)"),
-            plt.Line2D([0], [0], color="#1D4ED8", lw=1.8, ls="-", label="Dönem II (d2)"),
-            plt.Rectangle((0, 0), 1, 1, facecolor="#E2E8F0", edgecolor="#CBD5E1", label="Su Buharı Bandı (NaN)"),
-        ]
-    )
+    # Üst lejand (yalnızca dönem eğrileri ve su buharı bandı)
+    combined_handles = [
+        plt.Line2D([0], [0], color="#EA580C", lw=1.8, ls="--", label="Dönem I (d1)"),
+        plt.Line2D([0], [0], color="#1D4ED8", lw=1.8, ls="-", label="Dönem II (d2)"),
+        plt.Rectangle((0, 0), 1, 1, facecolor="#E2E8F0", edgecolor="#CBD5E1", label="Su Buharı Bandı (NaN)"),
+    ]
     legend_y = 0.935 if n_curve_rows == 1 else 0.948
     fig.legend(
         handles=combined_handles,
@@ -645,10 +731,10 @@ def plot_s3_temporal_shift(
     )
 
     # Alt eğri ızgarası: Her lokasyon-çeşit çifti için Dönem I vs Dönem II spektral eğrileri
+    curve_grid = gs[1:].subgridspec(n_curve_rows, 3, hspace=0.48, wspace=0.28)
     for idx, row in df_s3.iterrows():
-        r_idx = 1 + (idx // 3)
-        c_idx = idx % 3
-        ax = fig.add_subplot(gs[r_idx, c_idx])
+        r_idx, c_idx = divmod(idx, 3)
+        ax = fig.add_subplot(curve_grid[r_idx, c_idx])
         _shade_water_vapor(ax, add_legend_label=False)
 
         col_d1 = str(row["ornek_a"])
@@ -656,17 +742,13 @@ def plot_s3_temporal_shift(
         ax.plot(wv, corr_df_s3[col_d1].to_numpy(), color="#EA580C", lw=1.55, ls="--", zorder=3)
         ax.plot(wv, corr_df_s3[col_d2].to_numpy(), color="#1D4ED8", lw=1.65, ls="-", zorder=4)
 
-        if use_stat_tags and "p_fdr" in row:
+        annot = (
+            f"SAM: {row['sam_deg']:.2f}° | Med|ΔR|: {row['medyan_mutlak_fark']:.4f}\n"
+            f"SID: {row['sid']:.4f} | SCM: {row['scm']:.4f}"
+        )
+        if show_exploratory_p:
             p_txt = f"{row['p_fdr']:.2e}" if row["p_fdr"] < 0.001 else f"{row['p_fdr']:.3f}"
-            annot = (
-                f"SAM: {row['sam_deg']:.2f}° | Med|ΔR|: {row['medyan_mutlak_fark']:.4f}\n"
-                f"SCM: {row['scm']:.4f} | p_fdr: {p_txt}"
-            )
-        else:
-            annot = (
-                f"SAM: {row['sam_deg']:.2f}° | Med|ΔR|: {row['medyan_mutlak_fark']:.4f}\n"
-                f"SID: {row['sid']:.4f} | SCM: {row['scm']:.4f}"
-            )
+            annot += f"\nWilcoxon p_fdr (keşifsel): {p_txt}"
         ax.text(
             0.97,
             0.95,
@@ -680,9 +762,10 @@ def plot_s3_temporal_shift(
         )
         ax.set_xlim(350, 2500)
         ymax = max(float(np.nanmax(corr_df_s3[col_d1])), float(np.nanmax(corr_df_s3[col_d2])))
-        ax.set_ylim(0.0, ymax * 1.18)
+        # Üç satırlı Wilcoxon kutusu spektral eğrinin tepesini örtmesin.
+        ax.set_ylim(0.0, ymax * (1.4 if show_exploratory_p else 1.18))
         ax.set_title(str(row["cift_etiket"]), fontsize=10.5, pad=6)
-        if r_idx == n_curve_rows:
+        if r_idx == n_curve_rows - 1:
             ax.set_xlabel("Dalga Boyu (nm)")
         if c_idx == 0:
             ax.set_ylabel("Reflektans (0–1)")
@@ -813,7 +896,7 @@ def plot_cumulative_spectrum_cvm_ks(
         focal = cand.sort_values(
             by=["_is_ref", "cdf_ks_stat", "sam_deg"], ascending=[False, False, False]
         ).iloc[0]
-        focal_subtitle = "Wilcoxon Anlamsız / Kesişen Eğri Vurgusu"
+        focal_subtitle = "Keşifsel: Wilcoxon p_fdr ≥ 0.05, K–S / CvM p_fdr < 0.05"
     else:
         focal = all_pairs.sort_values(by="cdf_ks_stat", ascending=False).iloc[0]
         focal_subtitle = "En Yüksek Kümülatif Ayrışma Çifti"
@@ -932,13 +1015,13 @@ def plot_cumulative_spectrum_cvm_ks(
     _clean_axes(ax1)
     ax1.legend(loc="upper right", frameon=True, facecolor="white", framealpha=0.94, fontsize=8.0)
 
-    # Panel (c): Tüm senaryolar genelinde SAM (°) vs CDF-KS (D) tanı diyagramı
+    # Panel (c): Tüm senaryolar genelinde SAM (°) vs CDF-KS (D) keşifsel bant-bazlı tanı diyagramı
     ax2 = fig.add_subplot(gs[1, :])
     groups_plot = [
-        (neither_sig_mask, "#059669", "s", 62, "Her İki Test Anlamsız (Benzer / Gürültü)"),
-        (wilcoxon_only_mask, "#EA580C", "^", 72, "Yalnızca Wilcoxon Anlamlı (Saf Parlaklık/Ölçek Farkı)"),
-        (both_sig_mask, "#2563EB", "o", 56, "Hem Wilcoxon Hem K-S / CvM Anlamlı (Farklı)"),
-        (paradox_mask, "#DC2626", "*", 180, "Wilcoxon Anlamsız, K-S / CvM Anlamlı (Kesişen Eğri Paradoksu)"),
+        (neither_sig_mask, "#059669", "s", 62, "Keşifsel: Wilcoxon ve K–S/CvM p_fdr ≥ 0.05"),
+        (wilcoxon_only_mask, "#EA580C", "^", 72, "Keşifsel: Yalnızca Wilcoxon p_fdr < 0.05"),
+        (both_sig_mask, "#2563EB", "o", 56, "Keşifsel: Hem Wilcoxon Hem K–S/CvM p_fdr < 0.05"),
+        (paradox_mask, "#DC2626", "*", 180, "Keşifsel: Wilcoxon p_fdr ≥ 0.05, K–S/CvM p_fdr < 0.05"),
     ]
     for mask, color, marker, sz, lbl in groups_plot:
         sub = all_pairs[mask]
@@ -984,11 +1067,17 @@ def plot_cumulative_spectrum_cvm_ks(
 
     ax2.set_xlabel("SAM (Derece, °)")
     ax2.set_ylabel("Kümülatif Spektral KS İstatistiği (D)")
-    ax2.set_title("(c) Tüm Senaryolar: SAM (°) vs Kümülatif KS (D) — Kesişen Eğri ve Ölçek Kayması Ayrımı", fontsize=11.0)
+    ax2.set_title(
+        "(c) Keşifsel Bant-Bazlı Karşılaştırma: SAM (°) vs Kümülatif KS (D) — Bağımlı Bantlar",
+        fontsize=10.8,
+    )
     _clean_axes(ax2)
     ax2.legend(loc="upper left", frameon=True, facecolor="white", framealpha=0.94, fontsize=8.4)
 
-    fig.suptitle("Kümülatif Spektrum (CDF), Cramér–von Mises (CvM) ve Kolmogorov–Smirnov (K–S) Analizi", y=0.985)
+    fig.suptitle(
+        "Kümülatif Spektrum (CDF) ve Keşifsel Bant-Bazlı CvM / K–S Analizi (Bağımlı Dalga Boyları)",
+        y=0.985,
+    )
     fig.savefig(out_file, dpi=DPI_PUBLICATION, bbox_inches="tight")
     plt.close(fig)
     return out_file
@@ -1190,12 +1279,17 @@ def plot_tost_equivalence_summary(
     ax2.invert_yaxis()
     ax2.set_xlim(0, 100)
     ax2.set_xlabel("Çift Oranı (%)")
-    ax2.set_title("(c) Senaryo Bazında TOST Eşdeğerlik Sınıflandırma Dağılımı", fontsize=11.0)
+    ax2.set_title(
+        "(c) Senaryo Bazında Keşifsel Bant-Bazlı TOST Sınıflandırma Dağılımı",
+        fontsize=10.8,
+    )
     _clean_axes(ax2)
 
     fig.subplots_adjust(top=0.865)
     fig.suptitle(
-        f"TOST Eşdeğerlik Analizi Özeti (δ_abs = ±{tost_cfg.delta_abs:.3f}, δ_rel = %{tost_cfg.delta_rel * 100:.0f}, BH-FDR α=0.05)",
+        f"Keşifsel Bant-Bazlı TOST Özeti (δ_abs = ±{tost_cfg.delta_abs:.3f}, "
+        f"δ_rel = %{tost_cfg.delta_rel * 100:g}, azami aşım = %{tost_cfg.max_exceed_frac * 100:g}, "
+        f"BH-FDR α={tost_cfg.alpha:g} — Bağımlı Bantlar)",
         y=0.985,
     )
     fig.savefig(out_file, dpi=DPI_PUBLICATION, bbox_inches="tight")
@@ -1384,7 +1478,7 @@ def plot_spectral_difference_profiles(
 def generate_all_figures(
     raw_sheets: Mapping[str, pd.DataFrame],
     corr_sheets: Mapping[str, pd.DataFrame],
-    splice_val_df: pd.DataFrame,
+    splice_val_df: pd.DataFrame | None,
     s1: Scenario1Result,
     s2_d2: Scenario2Result,
     s2_d1: Scenario2Result,
@@ -1392,24 +1486,39 @@ def generate_all_figures(
     figures_dir: str | Path,
     tost_config: TostConfig | None = None,
     include_stat_tests: bool = False,
+    spliced_sheets: Mapping[str, pd.DataFrame] | None = None,
+    *,
+    include_wilcoxon: bool = False,
+    junction_nm: int = SPLICE_JUNCTION_NM,
 ) -> list[Path]:
-    """İstenen tüm 300 DPI yayın kalitesindeki grafikleri üretir ve dosya yollarını döndürür."""
+    """İstenen tüm 300 DPI yayın kalitesindeki grafikleri üretir ve dosya yollarını döndürür.
+
+    Eski moddan kalma grafikler temizlenirken yalnızca bu programın ürettiği bilinen
+    dosya adları (`KNOWN_FIGURE_FILES`) silinir; klasördeki ilgisiz PNG'lere dokunulmaz.
+    """
     out_dir = Path(figures_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    # Eski çalışma modundan kalma fazla PNG dosyalarını temizle
-    for old_png in out_dir.glob("*.png"):
-        old_png.unlink()
+
+    splice_corr_sheets = spliced_sheets if spliced_sheets is not None else corr_sheets
+    has_splice_val = (
+        splice_val_df is not None
+        and not splice_val_df.empty
+        and "senaryo_sekmesi" in splice_val_df.columns
+        and not splice_val_df[splice_val_df["senaryo_sekmesi"] == "S1_Cesitler_Arasi"].empty
+    )
 
     generated: list[Path] = []
-    generated.append(
-        plot_splice_control(
-            raw_df_s1=raw_sheets["S1_Cesitler_Arasi"],
-            corr_df_s1=corr_sheets["S1_Cesitler_Arasi"],
-            splice_val_df=splice_val_df,
-            output_path=out_dir / "01_splice_duzeltme_kontrol.png",
-            sample_col="enstitu_erkence_d2",
+    if has_splice_val:
+        generated.append(
+            plot_splice_control(
+                raw_df_s1=raw_sheets["S1_Cesitler_Arasi"],
+                corr_df_s1=splice_corr_sheets["S1_Cesitler_Arasi"],
+                splice_val_df=splice_val_df,
+                output_path=out_dir / "01_splice_duzeltme_kontrol.png",
+                sample_col="enstitu_erkence_d2",
+                junction_nm=junction_nm,
+            )
         )
-    )
     generated.append(
         plot_s1_spectral_curves(
             corr_df_s1=corr_sheets["S1_Cesitler_Arasi"],
@@ -1470,7 +1579,7 @@ def generate_all_figures(
             s3=s3,
             corr_df_s3=corr_sheets["S3_Zamansal"],
             output_path=out_dir / "08_s3_zamansal_kayma.png",
-            include_stat_tests=include_stat_tests,
+            include_stat_tests=include_wilcoxon or include_stat_tests,
         )
     )
     generated.append(
@@ -1503,4 +1612,12 @@ def generate_all_figures(
                 output_path=out_dir / "11_tost_esdegerlik_ozeti.png",
             )
         )
+
+    # Yalnızca bu programın ürettiği ve bu çalıştırmada üretilmeyen eski PNG'leri temizle
+    generated_names = {p.name for p in generated}
+    for stale_name in KNOWN_FIGURE_FILES - generated_names:
+        stale_png = out_dir / stale_name
+        if stale_png.is_file():
+            stale_png.unlink()
+
     return generated
