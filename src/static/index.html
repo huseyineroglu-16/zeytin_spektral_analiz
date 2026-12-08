@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zeytin ve Genel Spektral Benzerlik Analizi</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <div class="brand-badge">λ</div>
+      <div>
+        <h1>Spektral Benzerlik Analizi</h1>
+        <p class="subtitle">Adım Adım Spektral Kütüphane &amp; Zeytin Referans Platformu</p>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="topbar-profile">
+        <label for="profile-select" class="topbar-label">Profil:</label>
+        <select id="profile-select" data-testid="profile-select" title="Kayıtlı Analiz Profili"></select>
+      </div>
+      <button id="tab-new-analysis" data-testid="tab-new-analysis" class="btn btn-outline-light" type="button">
+        Yeni Analiz / Başa Dön
+      </button>
+    </div>
+  </header>
+
+  <nav id="wizard-stepper" class="wizard-stepper" aria-label="Analiz Adımları">
+    <div class="stepper-inner">
+      <button type="button" class="wizard-step-btn active" data-step="1" id="stepper-btn-1">
+        <span class="step-num">1</span>
+        <span class="step-label">Veri Yükleme</span>
+      </button>
+      <div class="stepper-connector" aria-hidden="true"></div>
+      <button type="button" class="wizard-step-btn" data-step="2" id="stepper-btn-2" disabled>
+        <span class="step-num">2</span>
+        <span class="step-label">Sütun &amp; Örnekler</span>
+      </button>
+      <div class="stepper-connector" aria-hidden="true"></div>
+      <button type="button" class="wizard-step-btn" data-step="3" id="stepper-btn-3" disabled>
+        <span class="step-num">3</span>
+        <span class="step-label">Ön İşleme &amp; Algoritmalar</span>
+      </button>
+      <div class="stepper-connector" aria-hidden="true"></div>
+      <button type="button" class="wizard-step-btn" data-step="4" id="stepper-btn-4" disabled>
+        <span class="step-num">4</span>
+        <span class="step-label">Sonuçlar &amp; Grafikler</span>
+      </button>
+      <div class="stepper-connector" aria-hidden="true"></div>
+      <button type="button" class="wizard-step-btn" data-step="5" id="stepper-btn-5" disabled>
+        <span class="step-num">5</span>
+        <span class="step-label">Dışa Aktar</span>
+      </button>
+    </div>
+  </nav>
+
+  <main class="workspace">
+    <div id="status-banner" class="status-banner hidden" role="status"></div>
+    <div id="step-error-banner" class="step-error-banner hidden" role="alert"></div>
+
+    <!-- =================================================================== -->
+    <!-- ADIM 1: BAŞLANGIÇ & VERİ YÜKLEME                                    -->
+    <!-- =================================================================== -->
+    <section id="wizard-step-1" data-testid="wizard-step-1" class="wizard-panel">
+      <div class="step-intro">
+        <h2>1. Başlangıç &amp; Veri Yükleme</h2>
+        <p class="step-desc">Hazır zeytin referans çalışmasını tek tıkla inceleyin veya kendi spektral verilerinizi yükleyerek adım adım analiz oluşturun.</p>
+      </div>
+
+      <div class="starter-grid">
+        <!-- Kart A: Hazır Zeytin Çalışması -->
+        <article class="card starter-card starter-card-olive">
+          <div class="starter-card-head">
+            <span class="badge badge-ok">Hazır Çalışma</span>
+            <h3>Hazır Zeytin Çalışması</h3>
+          </div>
+          <p class="card-desc">
+            <code>Spektroradyometre_Verileri.xlsx</code> dosyasındaki 4 izole senaryoyu (14 çeşit, 1.733 geçerli bant, 350–2500 nm) ASD referans ayarlarıyla çalıştırır ve doğrudan sonuç ekranına geçer.
+          </p>
+          <div class="starter-highlights">
+            <span class="badge badge-info">4 İzole Senaryo (S1–S3)</span>
+            <span class="badge badge-info">14 Çeşit · 1.733 Bant</span>
+            <span class="badge">Çarpımsal Splice · Tüm Metrikler</span>
+          </div>
+          <div class="starter-card-footer">
+            <button id="btn-run-olive" data-testid="btn-run-olive" class="btn btn-primary btn-lg" type="button">
+              Zeytin Analizini Çalıştır
+            </button>
+          </div>
+        </article>
+
+        <!-- Kart B: Kendi Verinizle Yeni Analiz -->
+        <article class="card starter-card starter-card-custom">
+          <div class="starter-card-head">
+            <span class="badge badge-info">Esnek Yükleme</span>
+            <h3>Kendi Verinizle Yeni Analiz</h3>
+          </div>
+          <p class="card-desc">
+            Tek veya çoklu spektrum içeren <code>.csv</code>, <code>.tsv</code>, <code>.txt</code> veya <code>.xlsx</code> dosyalarını yükleyin. Birden fazla tekil spektrum dosyasını birleştirebilirsiniz.
+          </p>
+
+          <div id="file-dropzone" class="dropzone">
+            <div class="dropzone-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="12" y1="18" x2="12" y2="12"></line>
+                <polyline points="9 15 12 12 15 15"></polyline>
+              </svg>
+            </div>
+            <div class="dropzone-text">
+              <strong>Dosyaları buraya sürükleyip bırakın</strong>
+              <span>veya bilgisayarınızdan birden fazla dosya seçin (.csv, .tsv, .txt, .xlsx, .xlsm)</span>
+            </div>
+            <input id="file-input" data-testid="file-input" type="file" multiple accept=".csv,.tsv,.txt,.xlsx,.xlsm" />
+            <input id="file-add-input" type="file" multiple accept=".csv,.tsv,.txt,.xlsx,.xlsm" class="hidden" />
+          </div>
+
+          <div class="upload-actions-row">
+            <button id="btn-add-more-files" data-testid="btn-add-more-files" class="btn btn-secondary" type="button">
+              + Başka Dosya Ekle
+            </button>
+            <button id="btn-clear-files" class="btn btn-ghost hidden" type="button">
+              Listeyi Temizle
+            </button>
+            <button id="btn-load-sample-csv" data-testid="btn-load-sample-csv" class="btn btn-outline-primary" type="button">
+              Örnek CSV ile Dene (400–1000 nm, 5 nm)
+            </button>
+          </div>
+
+          <div id="uploaded-files-list" class="uploaded-files-list hidden"></div>
+        </article>
+      </div>
+
+      <!-- İnceleme Yükleniyor Göstergesi -->
+      <div id="step1-inspect-loading" class="card loading-card hidden">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Dosya(lar) inceleniyor, dalga boyu ve spektrum sütunları algılanıyor...</span>
+      </div>
+
+      <!-- İnceleme Özeti ve Önizleme -->
+      <section id="step1-inspect-panel" class="card inspect-card hidden">
+        <div class="card-header-compact">
+          <h3>Yüklenen Veri Özeti</h3>
+          <div class="inspect-header-actions">
+            <button id="inspect-filename-badge" type="button" class="badge badge-info badge-clickable" title="İncelenen dosyaları görüntüle"></button>
+            <button id="btn-inspect-show-files" data-testid="btn-inspect-show-files" type="button" class="btn btn-xs btn-secondary hidden">
+              Dosya Listesini Gör
+            </button>
+          </div>
+        </div>
+
+        <div id="inspect-summary-badges" class="badge-row"></div>
+
+        <div class="form-row hidden" id="sheet-select-row">
+          <label for="sheet-select">Excel Çalışma Sayfası</label>
+          <select id="sheet-select" data-testid="sheet-select" disabled>
+            <option value="">— Dosya bekleniyor —</option>
+          </select>
+        </div>
+
+        <div id="single-spectrum-hint" class="alert-box hidden">
+          Bu dosyada karşılaştırma için yeterli spektrum bulunamadı (en az 2 spektrum gerekir). İkinci bir tekil spektrum dosyası eklemek için <strong>"+ Başka Dosya Ekle"</strong> butonunu kullanın veya yeni bir dosya sürükleyip bırakın; dosyalar dalga boyu ekseninde otomatik birleştirilir.
+        </div>
+
+        <details id="preview-details" class="collapsible-block">
+          <summary>Veri Önizlemesi (İlk 15 Satır)</summary>
+          <div id="preview-truncation-note" class="muted-note hidden"></div>
+          <div class="table-scroll preview-scroll">
+            <table id="preview-table" data-testid="preview-table">
+              <thead><tr><th>Önizleme için dosya yükleyin veya Örnek CSV'ye tıklayın</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+
+      <div class="wizard-nav-footer">
+        <div></div>
+        <button id="btn-step1-next" data-testid="btn-step1-next" class="btn btn-primary btn-lg" type="button" disabled>
+          Devam Et: Sütun &amp; Örnek Seçimi →
+        </button>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- ADIM 2: SÜTUNLAR & ÖRNEK BİLGİLERİ                                  -->
+    <!-- =================================================================== -->
+    <section id="wizard-step-2" data-testid="wizard-step-2" class="wizard-panel hidden">
+      <div class="step-intro">
+        <h2>2. Sütunlar &amp; Örnek Bilgileri</h2>
+        <p class="step-desc">Dalga boyu eksenini, birimi, yansıtım ölçeğini ve karşılaştırılacak spektrum sütunlarını doğrulayın.</p>
+      </div>
+
+      <article class="card">
+        <div class="two-col-form">
+          <div class="form-row">
+            <label for="wv-col-select">Dalga Boyu Sütunu</label>
+            <select id="wv-col-select" data-testid="wv-col-select"></select>
+          </div>
+          <div class="form-row">
+            <label for="wv-unit-select">Dalga Boyu Birimi</label>
+            <select id="wv-unit-select" data-testid="wv-unit-select">
+              <option value="nm" selected>Nanometre (nm)</option>
+              <option value="um">Mikrometre (µm → nm dönüştür)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="reflectance-scale-select">Yansıtım Ölçeği</label>
+            <select id="reflectance-scale-select" data-testid="reflectance-scale-select">
+              <option value="oran" selected>Oran (0–1)</option>
+              <option value="yuzde">Yüzde (0–100 → ÷100)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="comparison-mode-select">Karşılaştırma Türü</label>
+            <select id="comparison-mode-select" data-testid="comparison-mode-select">
+              <option value="all_pairs" selected>Tüm Çiftler (all_pairs)</option>
+              <option value="pair">Tek Çift (pair)</option>
+              <option value="matched_conditions">Eşleştirilmiş Koşullar (matched_conditions)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row" style="margin-top: 8px;">
+          <div class="label-with-actions">
+            <div class="label-group">
+              <label>Karşılaştırılacak Spektrumlar</label>
+              <span id="selected-spec-count" class="badge badge-info">0 seçili</span>
+            </div>
+            <div class="mini-actions">
+              <button id="btn-spec-select-all" type="button" class="btn btn-xs">Tümünü Seç</button>
+              <button id="btn-spec-select-none" type="button" class="btn btn-xs">Temizle</button>
+            </div>
+          </div>
+          <div id="spectrum-cols-list" data-testid="spectrum-cols-list" class="checkbox-grid"></div>
+          <div id="step2-spec-hint" class="alert-box hidden" style="margin-top:8px;">
+            Devam etmek için en az 2 spektrum sütunu seçilmelidir.
+          </div>
+        </div>
+      </article>
+
+      <!-- İsteğe Bağlı Metaveri ve Gruplama Katmanı -->
+      <details id="optional-metadata-details" class="card collapsible-card">
+        <summary>
+          <span>İsteğe Bağlı: Cihaz, Ölçüm Oturumu ve Bahçe/Ağaç/Tekrar Bilgileri Ekle</span>
+          <span id="sampling-counters" data-testid="sampling-counters" class="counter-pill">
+            0 bahçe/lokasyon, 0 ağaç, 0 tekrar (0 spektrum)
+          </span>
+        </summary>
+
+        <div class="collapsible-body">
+          <div class="inline-checks">
+            <label class="check-label">
+              <input id="chk-olive-parse" data-testid="chk-olive-parse" type="checkbox" />
+              Zeytin sütun adlarını otomatik ayrıştır
+            </label>
+          </div>
+
+          <div class="three-col-form" id="advanced-grouping-row">
+            <div class="form-row">
+              <label for="group-keys-input">Grup Anahtarları (virgülle)</label>
+              <input id="group-keys-input" type="text" placeholder="Örn: tur_cesit, lokasyon_bahce_parsel" />
+            </div>
+            <div class="form-row">
+              <label for="condition-field-input">Koşul Alanı</label>
+              <input id="condition-field-input" type="text" placeholder="fenolojik_donem" />
+            </div>
+            <div class="form-row">
+              <label for="condition-values-input">Koşul Değerleri (virgülle)</label>
+              <input id="condition-values-input" type="text" placeholder="Örn: d1, d2" />
+            </div>
+          </div>
+
+          <div class="metadata-top-grid">
+            <div class="meta-subcard">
+              <h4>1. Seviye: Cihaz Profili</h4>
+              <div class="two-col-form">
+                <div class="form-row">
+                  <label for="device-brand">Marka</label>
+                  <input id="device-brand" type="text" value="Genel" />
+                </div>
+                <div class="form-row">
+                  <label for="device-model">Model</label>
+                  <input id="device-model" type="text" value="VNIR / SWIR Spektroradyometre" />
+                </div>
+              </div>
+              <div class="form-row">
+                <label for="device-warmup-warning">Isınma / Kalibrasyon Uyarısı</label>
+                <input id="device-warmup-warning" type="text" value="Cihaz açıldığında önerilen ısınma süresi (en az 15 dk) beklenmeli ve yeni beyaz referans alınmalıdır." />
+              </div>
+            </div>
+
+            <div class="meta-subcard">
+              <h4>2. Seviye: Ölçüm Oturumu</h4>
+              <div class="three-col-form">
+                <div class="form-row">
+                  <label for="session-id">Oturum Kimliği</label>
+                  <input id="session-id" type="text" value="oturum_1" />
+                </div>
+                <div class="form-row">
+                  <label for="session-date">Tarih</label>
+                  <input id="session-date" type="text" placeholder="2026-06-15" />
+                </div>
+                <div class="form-row">
+                  <label for="session-open-time">Açılış Saati</label>
+                  <input id="session-open-time" type="text" placeholder="09:30" />
+                </div>
+              </div>
+              <div class="two-col-form">
+                <div class="form-row">
+                  <label for="session-white-ref-times">Beyaz Referans Saatleri (virgülle)</label>
+                  <input id="session-white-ref-times" type="text" placeholder="09:45, 10:15" />
+                </div>
+                <div class="form-row">
+                  <label for="session-panel-notes">Kontrol Paneli Bilgisi</label>
+                  <div class="inline-panel-row">
+                    <label class="check-label"><input id="session-has-panel" type="checkbox" /> Kontrol Paneli Var</label>
+                    <input id="session-panel-notes" type="text" placeholder="Panel sütunu veya r_sol/beklenen_sol notu" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="meta-subcard">
+            <h4>3. Seviye: Spektrum Kayıtları (Tekil Kimlik &amp; Örnekleme Bağlamı)</h4>
+            <div class="table-scroll meta-table-scroll">
+              <table id="records-metadata-table" data-testid="records-metadata-table">
+                <thead>
+                  <tr>
+                    <th>Sütun Adı</th>
+                    <th>Tür / Çeşit</th>
+                    <th>Lokasyon / Bahçe / Parsel</th>
+                    <th>Ağaç ID</th>
+                    <th>Tekrar No</th>
+                    <th>Fenolojik Dönem</th>
+                    <th>Ölçüm Hedefi</th>
+                    <th>Oturum ID</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td colspan="8" class="muted-cell">Spektrum sütunları seçildiğinde kayıt satırları burada oluşturulur.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div id="records-metadata-footer" class="table-footer-bar hidden"></div>
+          </div>
+
+          <div id="session-warnings" data-testid="session-warnings" class="alert-list"></div>
+        </div>
+      </details>
+
+      <div class="wizard-nav-footer">
+        <button id="btn-step2-prev" class="btn btn-secondary" type="button">← 1. Adıma Dön</button>
+        <button id="btn-step2-next" data-testid="btn-step2-next" class="btn btn-primary btn-lg" type="button">
+          Devam Et: Ön İşleme &amp; Algoritmalar →
+        </button>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- ADIM 3: ÖN İŞLEME & ALGORİTMALAR                                    -->
+    <!-- =================================================================== -->
+    <section id="wizard-step-3" data-testid="wizard-step-3" class="wizard-panel hidden">
+      <div class="step-intro">
+        <h2>3. Ön İşleme &amp; Algoritmalar</h2>
+        <p class="step-desc">Dışlanacak su buharı bantlarını, 1000 nm dedektör geçiş düzeltmesini, karşılaştırma algoritmalarını ve analiz bölgesini seçin.</p>
+      </div>
+
+      <div id="step3-olive-notice" class="alert-box info hidden">
+        Zeytin Referans Çalışması ayarlarını düzenliyorsunuz. Kendi dosyanızı yüklemek için 1. Adım'a dönebilirsiniz.
+      </div>
+
+      <div class="step3-cards-grid">
+        <!-- Kart 1: Bant Seçimi ve Yumuşatma -->
+        <article class="card step3-card">
+          <h3>1. Bant Seçimi ve Yumuşatma</h3>
+          <div class="form-row">
+            <label for="excluded-ranges-input">Dışlanan Bant Aralıkları (nm)</label>
+            <input id="excluded-ranges-input" data-testid="excluded-ranges-input" type="text" placeholder="Örn: 1350-1460, 1790-1960, 2365-2500" />
+          </div>
+          <div class="quick-btn-row">
+            <button id="btn-fill-asd-water-vapor" class="btn btn-xs btn-secondary" type="button">
+              ASD Su Buharı Bantlarını Dışla
+            </button>
+            <button id="btn-clear-excluded-ranges" class="btn btn-xs" type="button">
+              Temizle
+            </button>
+          </div>
+          <div class="inline-checks" style="margin-top: 14px;">
+            <label class="check-label">
+              <input id="chk-savgol" data-testid="chk-savgol" type="checkbox" />
+              Detektör-izole Savitzky-Golay yumuşatma uygula
+            </label>
+          </div>
+        </article>
+
+        <!-- Kart 2: 1000 nm Dedektör Geçişi (Splice) -->
+        <article class="card step3-card">
+          <h3>2. 1000 nm Dedektör Geçişi (Splice)</h3>
+          <div class="form-row">
+            <label>Düzeltme Modu</label>
+            <div class="pill-radio-group" role="radiogroup" aria-label="Splice Modu">
+              <label class="pill-radio">
+                <input id="splice-mode-none" type="radio" name="splice-mode-radio" value="none" checked />
+                <span>Düzeltmesiz</span>
+              </label>
+              <label class="pill-radio">
+                <input id="splice-mode-additive" type="radio" name="splice-mode-radio" value="additive" />
+                <span>Toplamsal</span>
+              </label>
+              <label class="pill-radio">
+                <input id="splice-mode-multiplicative" type="radio" name="splice-mode-radio" value="multiplicative" />
+                <span>Çarpımsal</span>
+              </label>
+            </div>
+          </div>
+          <div class="form-row" style="margin-top: 12px;">
+            <label for="splice-threshold-input">Sıçrama Eşiği (deadband)</label>
+            <input id="splice-threshold-input" data-testid="splice-threshold-input" type="number" step="0.0005" min="0" value="0.002" />
+          </div>
+          <p class="card-desc">Kontrol paneli olmayan yeni çalışmalarda varsayılan olarak <strong>Düzeltmesiz</strong> önerilir.</p>
+        </article>
+
+        <!-- Kart 3: Karşılaştırma Algoritmaları & Bölge Modu -->
+        <article class="card step3-card">
+          <h3>3. Karşılaştırma Algoritmaları &amp; Bölge Modu</h3>
+          <div class="form-row">
+            <label>Hesaplanacak Metrikler (En az 1)</label>
+            <div class="metric-grid-2x2">
+              <label class="check-label"><input id="metric-chk-SAM" type="checkbox" value="SAM" checked /> SAM (°) — Spektral Açı</label>
+              <label class="check-label"><input id="metric-chk-MdAD" type="checkbox" value="MdAD" /> MdAD — Medyan |ΔR|</label>
+              <label class="check-label"><input id="metric-chk-SID" type="checkbox" value="SID" /> SID — Spektral Bilgi Sapması</label>
+              <label class="check-label"><input id="metric-chk-SCM" type="checkbox" value="SCM" /> SCM (r) — Pearson Korelasyonu</label>
+            </div>
+          </div>
+          <div class="form-row" style="margin-top: 12px;">
+            <label for="region-mode-select">Bölge Modu</label>
+            <select id="region-mode-select" data-testid="region-mode-select">
+              <option value="iki_bolgeli" selected>İki Bölgeli (350–1000 / 1001–2364 nm)</option>
+              <option value="dedektor_ayrintili">Detektör Ayrıntılı (VNIR / SWIR1 / SWIR2)</option>
+              <option value="tum_spektrum">Tüm Spektrum (Tek Bölge)</option>
+              <option value="biyofiziksel_alt_bolgeler">Biyofiziksel Alt Bölgeler (VIS / RE / NIR / SWIR)</option>
+            </select>
+          </div>
+        </article>
+      </div>
+
+      <div class="wizard-nav-footer">
+        <button id="btn-step3-prev" class="btn btn-secondary" type="button">← 2. Adıma Dön</button>
+        <button id="btn-run-new-analysis" data-testid="btn-run-new-analysis" class="btn btn-primary btn-lg" type="button">
+          Analizi Başlat →
+        </button>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- ADIM 4: SONUÇLAR & GÖRSELLEŞTİRME                                   -->
+    <!-- =================================================================== -->
+    <section id="wizard-step-4" data-testid="wizard-step-4" class="wizard-panel hidden">
+      <!-- Üst Özet & Çift Seçici Çubuk -->
+      <section class="card step4-summary-bar">
+        <div id="olive-scenario-bar" class="scenario-bar-inner hidden">
+          <span class="scenario-title">Zeytin Senaryosu:</span>
+          <div id="olive-scenario-tabs" data-testid="olive-scenario-tabs" class="pill-group">
+            <button type="button" class="pill-btn active" data-sheet="S1_Cesitler_Arasi">S1: Çeşitler Arası (91 Çift)</button>
+            <button type="button" class="pill-btn" data-sheet="S2_Mekansal_D2">S2: Mekânsal D2 (18 Çift)</button>
+            <button type="button" class="pill-btn" data-sheet="S2_Mekansal_D1">S2: Mekânsal D1 (6 Çift)</button>
+            <button type="button" class="pill-btn" data-sheet="S3_Zamansal">S3: Zamansal d1–d2 (6 Çift)</button>
+          </div>
+        </div>
+
+        <div class="step4-pair-bar">
+          <div class="vis-pair-controls">
+            <label class="inline-input-label">
+              Spektrum A (Mavi):
+              <select id="select-col-a" data-testid="select-col-a"></select>
+            </label>
+            <label class="inline-input-label">
+              Spektrum B (Kırmızı):
+              <select id="select-col-b" data-testid="select-col-b"></select>
+            </label>
+          </div>
+          <div class="step4-bar-actions">
+            <button id="btn-back-to-settings" class="btn btn-secondary" type="button">
+              ← Ayarları Değiştir
+            </button>
+            <button id="btn-step4-next" data-testid="btn-step4-next" class="btn btn-primary" type="button">
+              Dışa Aktar (Adım 5) →
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4 Temiz Alt Sekme Başlıkları -->
+      <div class="subtab-nav" role="tablist" aria-label="Sonuç Görünümleri">
+        <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="curves" id="btn-subtab-curves">
+          Eğriler &amp; Fark Grafiği
+        </button>
+        <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="heatmap" id="btn-subtab-heatmap">
+          Isı Haritası &amp; Çift Tablosu
+        </button>
+        <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="splice" id="btn-subtab-splice">
+          Splice Tanı &amp; 3'lü Önizleme
+        </button>
+        <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="satellite" id="btn-subtab-satellite">
+          Uydu Bantlarında Önizle
+        </button>
+      </div>
+
+      <!-- Alt Sekme 1: Eğriler & Fark Grafiği -->
+      <div id="subtab-curves" class="subtab-panel">
+        <section class="main-vis-grid">
+          <div class="card vis-main-card">
+            <div class="card-header">
+              <div>
+                <h2>Çoklu Spektral Eğri &amp; Senkronize (A − B) Fark Analizi</h2>
+                <p class="card-desc">Fare tekerleği ile yakınlaştırın, sürükleyerek kutu seçin, Shift+Sürükle ile kaydırın.</p>
+              </div>
+              <div class="vis-pair-controls">
+                <label class="check-label">
+                  <input id="chk-show-raw" data-testid="chk-show-raw" type="checkbox" />
+                  Ham Eğriyi Göster
+                </label>
+                <button id="btn-reset-zoom" data-testid="btn-reset-zoom" class="btn btn-secondary" type="button">
+                  Tam Görünüme Dön
+                </button>
+              </div>
+            </div>
+
+            <div class="curve-toolbar">
+              <input id="curve-filter-input" data-testid="curve-filter-input" type="text" placeholder="Eğri ara / filtrele..." />
+              <button id="btn-show-all-curves" data-testid="btn-show-all-curves" class="btn btn-xs" type="button">Tümünü Göster</button>
+              <button id="btn-hide-all-curves" data-testid="btn-hide-all-curves" class="btn btn-xs" type="button">Tümünü Gizle</button>
+              <div id="curve-chips" data-testid="curve-chips" class="chip-strip"></div>
+            </div>
+
+            <div class="canvas-stack">
+              <canvas id="canvas-spectra" data-testid="canvas-spectra" height="320"></canvas>
+              <canvas id="canvas-diff" data-testid="canvas-diff" height="210"></canvas>
+              <div id="spectra-hover-tooltip" class="hover-tooltip hidden"></div>
+            </div>
+
+            <div class="subrange-bar">
+              <div class="subrange-inputs">
+                <span class="subrange-label">Alt Aralık Hesabı (nm):</span>
+                <input id="subrange-min-nm" data-testid="subrange-min-nm" type="number" step="1" />
+                <span>–</span>
+                <input id="subrange-max-nm" data-testid="subrange-max-nm" type="number" step="1" />
+                <button id="btn-sync-visible-range" data-testid="btn-sync-visible-range" class="btn btn-xs" type="button">
+                  Görünür Aralığı Al
+                </button>
+                <button id="btn-calc-subrange" data-testid="btn-calc-subrange" class="btn btn-primary btn-xs" type="button">
+                  Bu Aralıkta Hesapla
+                </button>
+              </div>
+              <div id="subrange-results" data-testid="subrange-results" class="subrange-results"></div>
+            </div>
+          </div>
+
+          <aside id="comparison-results-panel" data-testid="comparison-results-panel" class="card side-panel">
+            <div class="card-header-compact">
+              <h2>Karşılaştırma Sonuçları</h2>
+              <span id="splice-sensitive-badge" data-testid="splice-sensitive-badge" class="badge badge-danger hidden">
+                Splice düzeltmesine duyarlı
+              </span>
+            </div>
+
+            <div class="metric-selector-box">
+              <div class="box-label">Seçili Metrikler</div>
+              <div class="metric-chk-row">
+                <label class="check-label"><input id="live-metric-chk-SAM" class="live-metric-chk" data-metric="SAM" type="checkbox" value="SAM" checked /> SAM (°)</label>
+                <label class="check-label"><input id="live-metric-chk-MdAD" class="live-metric-chk" data-metric="MdAD" type="checkbox" value="MdAD" /> MdAD</label>
+                <label class="check-label"><input id="live-metric-chk-SID" class="live-metric-chk" data-metric="SID" type="checkbox" value="SID" /> SID</label>
+                <label class="check-label"><input id="live-metric-chk-SCM" class="live-metric-chk" data-metric="SCM" type="checkbox" value="SCM" /> SCM</label>
+              </div>
+            </div>
+
+            <div id="pair-meta-summary" class="pair-meta-box"></div>
+            <div id="regional-metrics-cards" data-testid="regional-metrics-cards" class="regional-cards"></div>
+            <div id="methodological-note-box" class="method-note"></div>
+          </aside>
+        </section>
+      </div>
+
+      <!-- Alt Sekme 2: Isı Haritası & Çift Tablosu -->
+      <div id="subtab-heatmap" class="subtab-panel hidden">
+        <section class="card heatmap-card">
+          <div class="card-header">
+            <div>
+              <h2>Etkileşimli Benzerlik Matrisi (Isı Haritası)</h2>
+              <p class="card-desc">Herhangi bir hücreye tıklayarak (A, B) çiftini seçin; ardından eğri ve fark grafiğinde açabilirsiniz.</p>
+            </div>
+            <div class="heatmap-controls">
+              <label class="inline-input-label">
+                Matris Metriği:
+                <select id="heatmap-metric-select" data-testid="heatmap-metric-select"></select>
+              </label>
+            </div>
+          </div>
+
+          <div id="heatmap-selected-pair-bar" class="selected-pair-quickbar">
+            <div id="heatmap-selected-pair-info" class="selected-pair-info"></div>
+            <button id="btn-open-pair-in-curves" class="btn btn-primary btn-sm" type="button">
+              Eğri ve Fark Grafiğinde Aç
+            </button>
+          </div>
+
+          <div class="canvas-stack">
+            <canvas id="canvas-heatmap" data-testid="canvas-heatmap" height="420"></canvas>
+            <div id="heatmap-hover-tooltip" class="hover-tooltip hidden"></div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h3>Tüm Karşılaştırma Çiftleri Tablosu</h3>
+              <p class="card-desc">Satıra tıklayarak ilgili çifti aktif (A, B) seçimi yapabilirsiniz.</p>
+            </div>
+            <div class="pairs-search-wrap">
+              <input id="pairs-table-search" type="text" placeholder="Çiftlerde ara (örnek veya grup adı)..." />
+            </div>
+          </div>
+          <div class="table-scroll pairs-table-scroll">
+            <table id="pairs-summary-table" data-testid="pairs-summary-table">
+              <thead>
+                <tr>
+                  <th>Spektrum A</th>
+                  <th>Spektrum B</th>
+                  <th>Grup</th>
+                  <th>Geçerli Bant</th>
+                  <th>SAM (°)</th>
+                  <th>MdAD</th>
+                  <th>SID</th>
+                  <th>SCM</th>
+                  <th>Durum</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div id="pairs-table-footer" class="table-footer-bar hidden"></div>
+        </section>
+      </div>
+
+      <!-- Alt Sekme 3: Splice Tanı & 3'lü Önizleme -->
+      <div id="subtab-splice" class="subtab-panel hidden">
+        <section id="splice-panel" data-testid="splice-panel" class="card">
+          <div class="card-header">
+            <div>
+              <h2>Splice Tanı &amp; 3'lü Karşılaştırma Paneli</h2>
+              <p class="card-desc">1000 nm / 1800 nm dedektör geçiş taraması, tekrar yön tutarlılığı, 800 nm %CV ve düzeltmesiz/toplamsal/çarpımsal önizleme.</p>
+            </div>
+            <div class="splice-controls-inline">
+              <div class="pill-radio-group" role="radiogroup" aria-label="Splice Modu (Önizleme)">
+                <label class="pill-radio">
+                  <input id="tab-splice-mode-none" type="radio" name="splice-mode-tab-radio" value="none" checked />
+                  <span>Düzeltmesiz</span>
+                </label>
+                <label class="pill-radio">
+                  <input id="tab-splice-mode-additive" type="radio" name="splice-mode-tab-radio" value="additive" />
+                  <span>Toplamsal</span>
+                </label>
+                <label class="pill-radio">
+                  <input id="tab-splice-mode-multiplicative" type="radio" name="splice-mode-tab-radio" value="multiplicative" />
+                  <span>Çarpımsal</span>
+                </label>
+              </div>
+              <label class="inline-input-label">
+                Eşik (deadband):
+                <input id="tab-splice-threshold-input" type="number" step="0.0005" min="0" value="0.002" />
+              </label>
+              <label class="inline-input-label">
+                Önizleme Eğrisi:
+                <select id="splice-sample-select" data-testid="splice-sample-select"></select>
+              </label>
+              <button id="btn-compare-splice" data-testid="btn-compare-splice" class="btn btn-secondary" type="button">
+                Üçünü Karşılaştır
+              </button>
+              <button id="btn-apply-splice" data-testid="btn-apply-splice" class="btn btn-primary" type="button">
+                Seçili Düzeltmeyi Uygula / Yeniden Hesapla
+              </button>
+            </div>
+          </div>
+
+          <div id="splice-diagnostics-findings" data-testid="splice-diagnostics-findings" class="diag-grid"></div>
+          <div id="splice-negative-alert" data-testid="splice-negative-alert" class="alert-box hidden"></div>
+
+          <div class="dual-canvas-row">
+            <div class="canvas-panel">
+              <div class="canvas-title">Tüm Etkilenen Aralık — 3 Mod Önizleme</div>
+              <canvas id="canvas-splice-full" data-testid="canvas-splice-full" height="240"></canvas>
+            </div>
+            <div class="canvas-panel">
+              <div class="canvas-title">1000 nm Geçiş Yakınlaştırması (±35 nm)</div>
+              <canvas id="canvas-splice-zoom" data-testid="canvas-splice-zoom" height="240"></canvas>
+            </div>
+          </div>
+
+          <div class="table-scroll" style="margin-top:10px;">
+            <table id="splice-comparison-table" data-testid="splice-comparison-table">
+              <thead>
+                <tr>
+                  <th>Mod</th>
+                  <th>Uygulanan Örnek</th>
+                  <th>Medyan Katsayı / Ofset</th>
+                  <th>SAM (°)</th>
+                  <th>MdAD</th>
+                  <th>SID</th>
+                  <th>SCM</th>
+                  <th>800 nm |ΔR|</th>
+                  <th>Negatif Bant</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- Alt Sekme 4: Uydu Bantlarında Önizle -->
+      <div id="subtab-satellite" class="subtab-panel hidden">
+        <section id="satellite-panel" data-testid="satellite-panel" class="card">
+          <div class="card-header">
+            <div>
+              <h2>Uydu Bantlarında Önizle (Gaussian SRF Konvolüsyonu)</h2>
+              <p class="card-desc">Sürekli yansıtım eğrilerini hedef uydu/sensör bantlarına indirgeyerek splice etkisini ve bölgesel SAM değişimini değerlendirin.</p>
+            </div>
+            <div class="sat-controls">
+              <label class="inline-input-label">
+                Sensör:
+                <select id="satellite-sensor-select" data-testid="satellite-sensor-select">
+                  <option value="sentinel2_msi">Sentinel-2 MSI</option>
+                  <option value="landsat89_oli">Landsat 8/9 OLI</option>
+                  <option value="planetscope_8b">PlanetScope SuperDove 8-Band</option>
+                  <option value="enmap_prisma_hsi">EnMAP / PRISMA Temsili Hiperspektral</option>
+                  <option value="custom_csv">Özel CSV (band_id, center_nm, fwhm_nm)</option>
+                </select>
+              </label>
+              <button id="btn-run-satellite" data-testid="btn-run-satellite" class="btn btn-primary" type="button">
+                Uydu Önizlemesini Güncelle
+              </button>
+            </div>
+          </div>
+
+          <div id="custom-sensor-csv-box" class="custom-csv-box hidden">
+            <label for="custom-sensor-csv-input">Özel Sensör CSV İçeriği (band_id,center_nm,fwhm_nm):</label>
+            <textarea id="custom-sensor-csv-input" rows="4" placeholder="band_id,center_nm,fwhm_nm&#10;B1,490,65&#10;B2,560,35&#10;B3,665,30&#10;B4,842,115"></textarea>
+          </div>
+
+          <div class="sat-summary-bar">
+            <div id="satellite-sam-summary" data-testid="satellite-sam-summary" class="sat-sam-grid"></div>
+            <span id="satellite-sensitivity-badge" data-testid="satellite-sensitivity-badge" class="badge badge-danger hidden">
+              Splice düzeltmesine duyarlı
+            </span>
+          </div>
+
+          <div class="sat-content-grid">
+            <div class="canvas-panel">
+              <canvas id="canvas-satellite" data-testid="canvas-satellite" height="300"></canvas>
+            </div>
+            <div class="table-scroll sat-table-scroll">
+              <table id="satellite-band-table" data-testid="satellite-band-table">
+                <thead>
+                  <tr>
+                    <th>Bant</th>
+                    <th>Merkez (nm)</th>
+                    <th>FWHM</th>
+                    <th>Bölge</th>
+                    <th>Durum</th>
+                    <th>A Ham</th>
+                    <th>A Düzeltilmiş</th>
+                    <th>ΔR (A)</th>
+                    <th>B Ham</th>
+                    <th>B Düzeltilmiş</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- ADIM 5: DIŞA AKTAR & PROFİL KAYDET                                  -->
+    <!-- =================================================================== -->
+    <section id="wizard-step-5" data-testid="wizard-step-5" class="wizard-panel hidden">
+      <div class="step-intro">
+        <h2>5. Dışa Aktar &amp; Profil Kaydet</h2>
+        <p class="step-desc">Yüksek çözünürlüklü yayın grafikleri, sayısal tablolar ve çevrimdışı etkileşimli HTML raporu indirin veya analiz profilinizi kaydedin.</p>
+      </div>
+
+      <div class="export-grid">
+        <!-- Kart 1: Grafik İndir -->
+        <article class="card export-card">
+          <h3>1. Grafik İndir (300 DPI PNG / Vektör PDF)</h3>
+          <div class="form-row">
+            <label for="export-figure-kind-select">Grafik Türü</label>
+            <select id="export-figure-kind-select" data-testid="export-figure-kind-select">
+              <option value="multi_spectrum_and_diff" selected>Çoklu Spektrum &amp; Fark Grafiği</option>
+              <option value="heatmap">Benzerlik Matrisi (Isı Haritası)</option>
+              <option value="splice_three_way">Splice 3'lü Karşılaştırma</option>
+              <option value="satellite_preview">Uydu Bant Konvolüsyonu</option>
+            </select>
+          </div>
+          <div class="export-btn-grid">
+            <button id="btn-export-png-full" data-testid="btn-export-png-full" class="btn btn-secondary" type="button">PNG (Tam)</button>
+            <button id="btn-export-png-zoom" data-testid="btn-export-png-zoom" class="btn btn-secondary" type="button">PNG (Yakınlaştırılmış)</button>
+            <button id="btn-export-pdf-full" data-testid="btn-export-pdf-full" class="btn btn-secondary" type="button">PDF (Tam)</button>
+            <button id="btn-export-pdf-zoom" data-testid="btn-export-pdf-zoom" class="btn btn-secondary" type="button">PDF (Yakınlaştırılmış)</button>
+          </div>
+        </article>
+
+        <!-- Kart 2: Sayısal Tablolar -->
+        <article class="card export-card">
+          <h3>2. Sayısal Tablolar</h3>
+          <p class="card-desc">İkili metrik sonuçları, bölgesel özetler, matrisler ve analiz ayarlarıyla birlikte indirin.</p>
+          <div class="export-btn-stack">
+            <button id="btn-export-xlsx" data-testid="btn-export-xlsx" class="btn btn-primary" type="button">Excel Çalışma Kitabı (.xlsx)</button>
+            <button id="btn-export-csv" data-testid="btn-export-csv" class="btn btn-secondary" type="button">Karşılaştırma Tablosu (.csv)</button>
+            <button id="btn-export-zip" data-testid="btn-export-zip" class="btn btn-secondary" type="button">Tüm Çıktılar Toplu (.zip)</button>
+          </div>
+        </article>
+
+        <!-- Kart 3: Çevrimdışı Rapor -->
+        <article class="card export-card">
+          <h3>3. Çevrimdışı Rapor</h3>
+          <p class="card-desc">İnternet bağlantısı gerektirmeden tarayıcıda açılabilen, tüm eğri ve matrisleri gömülü içeren tek HTML dosyası.</p>
+          <div class="export-btn-stack" style="margin-top: auto;">
+            <button id="btn-export-html" data-testid="btn-export-html" class="btn btn-accent btn-lg" type="button">
+              Etkileşimli HTML (.html) İndir
+            </button>
+          </div>
+        </article>
+
+        <!-- Kart 4: Profil Kaydet -->
+        <article class="card export-card">
+          <h3>4. Profil Kaydet</h3>
+          <p class="card-desc">Mevcut ön işleme, dışlanan bant aralığı, splice ve metrik ayarlarını gelecek analizler için profil olarak kaydedin.</p>
+          <div class="form-row">
+            <label for="profile-name-input">Profil Adı</label>
+            <input id="profile-name-input" data-testid="profile-name-input" type="text" placeholder="Örn: Zeytin Bahçe Analizi" />
+          </div>
+          <div class="export-btn-stack" style="margin-top: auto;">
+            <button id="btn-save-profile" data-testid="btn-save-profile" class="btn btn-primary" type="button">
+              Profili Kaydet
+            </button>
+          </div>
+        </article>
+      </div>
+
+      <div class="wizard-nav-footer">
+        <button id="btn-step5-prev" class="btn btn-secondary" type="button">← Sonuçlara Dön</button>
+        <button id="btn-step5-new-analysis" class="btn btn-accent" type="button">Yeni Analiz Başlat</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Yeniden Kullanılabilir Dosya Listesi / Yönetim Penceresi -->
+  <div id="file-list-modal" data-testid="file-list-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="file-modal-title">
+    <div class="modal-dialog" role="document">
+      <div class="modal-header">
+        <div>
+          <h3 id="file-modal-title">Dosya Listesi</h3>
+          <p id="file-modal-summary" class="modal-summary"></p>
+        </div>
+        <button id="btn-close-file-modal-x" type="button" class="btn btn-xs btn-ghost" aria-label="Pencereyi kapat">✕</button>
+      </div>
+      <div class="modal-toolbar">
+        <input id="file-modal-search" data-testid="file-modal-search" type="text" placeholder="Dosya veya örnek adında ara..." />
+      </div>
+      <div id="file-modal-list" data-testid="file-modal-list" class="modal-list-body"></div>
+      <div id="file-modal-more-wrap" class="modal-more-wrap hidden">
+        <button id="btn-file-modal-more" type="button" class="btn btn-xs btn-secondary">Daha Fazla Göster</button>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-file-modal-clear" type="button" class="btn btn-sm btn-secondary hidden">Tümünü Temizle</button>
+        <button id="btn-close-file-modal" data-testid="btn-close-file-modal" type="button" class="btn btn-sm btn-primary">Kapat</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

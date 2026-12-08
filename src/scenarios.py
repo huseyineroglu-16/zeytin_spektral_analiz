@@ -87,10 +87,15 @@ def _apply_region_fdr(
 def _apply_all_fdr_columns(
     df: pd.DataFrame,
     group_cols: Sequence[str],
+    *,
+    include_stat_tests: bool = True,
+    tost_alpha: float = ALPHA_FDR,
 ) -> pd.DataFrame:
-    """Wilcoxon, K-S, CvM ve TOST p-değerlerinin tümüne grup içi BH-FDR uygular."""
+    """Wilcoxon ve etkin olan diğer testlere grup içi BH-FDR uygular."""
     result = _apply_region_fdr(df, group_cols=group_cols, p_col="p_raw", out_col="p_fdr")
     result["anlamli_fdr_005"] = result["p_fdr"] < ALPHA_FDR
+    if not include_stat_tests:
+        return result
 
     result = _apply_region_fdr(
         result, group_cols=group_cols, p_col="ks_norm_p_raw", out_col="ks_norm_p_fdr"
@@ -108,8 +113,8 @@ def _apply_all_fdr_columns(
         result, group_cols=group_cols, p_col="tost_sekil_p", out_col="tost_sekil_p_fdr"
     )
     # TOST eşdeğerlik karar bayraklarını grup içi BH-FDR ile tutarlı biçimde güncelle
-    result["esdeger_genlik_005"] = result["tost_genlik_p_fdr"] < ALPHA_FDR
-    result["esdeger_sekil_005"] = result["tost_sekil_p_fdr"] < ALPHA_FDR
+    result["esdeger_genlik_005"] = result["tost_genlik_p_fdr"] < tost_alpha
+    result["esdeger_sekil_005"] = result["tost_sekil_p_fdr"] < tost_alpha
     return result
 
 
@@ -140,9 +145,12 @@ def run_scenario_1(
     regions: Mapping[str, tuple[int, int]] = SPECTRAL_REGIONS,
     tost_config: TostConfig | None = None,
     include_stat_tests: bool = False,
+    *,
+    include_wilcoxon: bool = False,
 ) -> Scenario1Result:
     """Senaryo 1: Enstitü içi çeşitlerin kendi arasındaki tüm ikili karşılaştırmalarını çalıştırır."""
     tost_cfg = tost_config or TostConfig()
+    wilcoxon_enabled = include_wilcoxon or include_stat_tests
     wavelengths = df_s1.index.to_numpy(dtype=np.float64)
     metas: dict[str, SampleMeta] = {col: parse_sample_column(col) for col in df_s1.columns}
 
@@ -167,7 +175,10 @@ def run_scenario_1(
             regions=regions,
             delta_abs=tost_cfg.delta_abs,
             delta_rel=tost_cfg.delta_rel,
+            max_exceed_frac=tost_cfg.max_exceed_frac,
             include_stat_tests=include_stat_tests,
+            include_wilcoxon=wilcoxon_enabled,
+            tost_alpha=tost_cfg.alpha,
         )
         for region_name, m_dict in sub_metrics.items():
             records.append(
@@ -187,8 +198,13 @@ def run_scenario_1(
             )
 
     subregions_df = pd.DataFrame(records)
-    if include_stat_tests:
-        subregions_df = _apply_all_fdr_columns(subregions_df, group_cols=("spektral_bolge",))
+    if wilcoxon_enabled:
+        subregions_df = _apply_all_fdr_columns(
+            subregions_df,
+            group_cols=("spektral_bolge",),
+            include_stat_tests=include_stat_tests,
+            tost_alpha=tost_cfg.alpha,
+        )
 
     full_df = (
         subregions_df[subregions_df["spektral_bolge"] == "Tum_Spektrum"]
@@ -225,16 +241,18 @@ def run_scenario_1(
         "CDF_KS": _build_symmetric_matrix(cultivar_labels, cdf_ks_pairs, diagonal_value=0.0),
     }
 
-    if include_stat_tests:
+    if wilcoxon_enabled:
         pfdr_pairs = {
             (row["cesit_a_etiket"], row["cesit_b_etiket"]): float(row["p_fdr"])
             for _, row in full_df.iterrows()
         }
+        matrices["p_fdr"] = _build_symmetric_matrix(cultivar_labels, pfdr_pairs, diagonal_value=1.0)
+
+    if include_stat_tests:
         tost_sekil_pairs = {
             (row["cesit_a_etiket"], row["cesit_b_etiket"]): float(row["tost_sekil_p_fdr"])
             for _, row in full_df.iterrows()
         }
-        matrices["p_fdr"] = _build_symmetric_matrix(cultivar_labels, pfdr_pairs, diagonal_value=1.0)
         matrices["TOST_Sekil"] = _build_symmetric_matrix(
             cultivar_labels, tost_sekil_pairs, diagonal_value=0.0
         )
@@ -254,9 +272,12 @@ def run_scenario_2(
     regions: Mapping[str, tuple[int, int]] = SPECTRAL_REGIONS,
     tost_config: TostConfig | None = None,
     include_stat_tests: bool = False,
+    *,
+    include_wilcoxon: bool = False,
 ) -> Scenario2Result:
     """Senaryo 2 (Mekânsal Tutarlılık): Yalnızca aynı çeşit içindeki lokasyon çiftlerini karşılaştırır."""
     tost_cfg = tost_config or TostConfig()
+    wilcoxon_enabled = include_wilcoxon or include_stat_tests
     wavelengths = df_s2.index.to_numpy(dtype=np.float64)
     metas: dict[str, SampleMeta] = {col: parse_sample_column(col) for col in df_s2.columns}
 
@@ -297,7 +318,10 @@ def run_scenario_2(
                 regions=regions,
                 delta_abs=tost_cfg.delta_abs,
                 delta_rel=tost_cfg.delta_rel,
+                max_exceed_frac=tost_cfg.max_exceed_frac,
                 include_stat_tests=include_stat_tests,
+                include_wilcoxon=wilcoxon_enabled,
+                tost_alpha=tost_cfg.alpha,
             )
             for region_name, m_dict in sub_metrics.items():
                 records.append(
@@ -320,8 +344,13 @@ def run_scenario_2(
                 )
 
     subregions_df = pd.DataFrame(records)
-    if include_stat_tests:
-        subregions_df = _apply_all_fdr_columns(subregions_df, group_cols=("spektral_bolge", "cesit"))
+    if wilcoxon_enabled:
+        subregions_df = _apply_all_fdr_columns(
+            subregions_df,
+            group_cols=("spektral_bolge", "cesit"),
+            include_stat_tests=include_stat_tests,
+            tost_alpha=tost_cfg.alpha,
+        )
         subregions_df = _apply_region_fdr(
             subregions_df, group_cols=("spektral_bolge",), p_col="p_raw", out_col="p_fdr_senaryo"
         )
@@ -359,10 +388,11 @@ def run_scenario_2(
             "scm_maks": float(grp["scm"].max()),
             "cdf_ks_ort": float(grp["cdf_ks_stat"].mean()),
         }
+        if wilcoxon_enabled:
+            row_dict["anlamli_cift_sayisi"] = int(grp["anlamli_fdr_005"].sum())
         if include_stat_tests:
             row_dict.update(
                 {
-                    "anlamli_cift_sayisi": int(grp["anlamli_fdr_005"].sum()),
                     "ks_anlamli_cift_sayisi": int(grp["ks_anlamli_fdr_005"].sum()),
                     "cvm_anlamli_cift_sayisi": int(grp["cvm_anlamli_fdr_005"].sum()),
                     "esdeger_genlik_sayisi": int(grp["esdeger_genlik_005"].sum()),
@@ -386,9 +416,12 @@ def run_scenario_3(
     regions: Mapping[str, tuple[int, int]] = SPECTRAL_REGIONS,
     tost_config: TostConfig | None = None,
     include_stat_tests: bool = False,
+    *,
+    include_wilcoxon: bool = False,
 ) -> Scenario3Result:
     """Senaryo 3 (Zamansal Kayma): Yalnızca aynı lokasyon ve çeşidin _d1 ile _d2 sütunlarını eşleştirir."""
     tost_cfg = tost_config or TostConfig()
+    wilcoxon_enabled = include_wilcoxon or include_stat_tests
     wavelengths = df_s3.index.to_numpy(dtype=np.float64)
     metas: dict[str, SampleMeta] = {col: parse_sample_column(col) for col in df_s3.columns}
 
@@ -422,7 +455,10 @@ def run_scenario_3(
             regions=regions,
             delta_abs=tost_cfg.delta_abs,
             delta_rel=tost_cfg.delta_rel,
+            max_exceed_frac=tost_cfg.max_exceed_frac,
             include_stat_tests=include_stat_tests,
+            include_wilcoxon=wilcoxon_enabled,
+            tost_alpha=tost_cfg.alpha,
         )
         for region_name, m_dict in sub_metrics.items():
             records.append(
@@ -443,8 +479,13 @@ def run_scenario_3(
             )
 
     subregions_df = pd.DataFrame(records)
-    if include_stat_tests:
-        subregions_df = _apply_all_fdr_columns(subregions_df, group_cols=("spektral_bolge",))
+    if wilcoxon_enabled:
+        subregions_df = _apply_all_fdr_columns(
+            subregions_df,
+            group_cols=("spektral_bolge",),
+            include_stat_tests=include_stat_tests,
+            tost_alpha=tost_cfg.alpha,
+        )
 
     full_df = (
         subregions_df[subregions_df["spektral_bolge"] == "Tum_Spektrum"]
@@ -522,7 +563,11 @@ def build_raw_vs_splice_sam_table(
     s2_d1: Scenario2Result,
     s3: Scenario3Result,
 ) -> pd.DataFrame:
-    """Tüm senaryo çiftleri için ham vs splice-düzeltilmiş tam spektrum SAM ve Medyan |ΔR| tablosu."""
+    """Tüm senaryo çiftleri için ham vs yalnızca splice-düzeltilmiş SAM ve Medyan |ΔR| tablosu.
+
+    Not: `corr_sheets` parametresine Savitzky-Golay öncesi (yalnızca splice uygulanmış)
+    ara çıktı verilmelidir; böylece splice etkisi yumuşatma etkisinden tam izole ölçülür.
+    """
     rows: list[dict[str, object]] = []
     full_range = SPECTRAL_REGIONS["Tum_Spektrum"]
 
@@ -610,6 +655,8 @@ def build_subregion_tables(
     s2_d1: Scenario2Result,
     s3: Scenario3Result,
     include_stat_tests: bool = False,
+    *,
+    include_wilcoxon: bool = False,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Tüm senaryolar için birleştirilmiş spektral alt bölge detay ve özet tablolarını üretir."""
     common_cols = [
@@ -630,13 +677,12 @@ def build_subregion_tables(
         "cdf_ks_max_wv_nm",
         "cdf_cvm_stat",
     ]
+    wilcoxon_enabled = include_wilcoxon or include_stat_tests
+    if wilcoxon_enabled:
+        common_cols.extend(["wilcoxon_stat", "p_raw", "p_fdr", "anlamli_fdr_005"])
     if include_stat_tests:
         common_cols.extend(
             [
-                "wilcoxon_stat",
-                "p_raw",
-                "p_fdr",
-                "anlamli_fdr_005",
                 "ks_norm_stat",
                 "ks_norm_p_raw",
                 "ks_norm_p_fdr",
@@ -645,12 +691,17 @@ def build_subregion_tables(
                 "cvm_norm_p_raw",
                 "cvm_norm_p_fdr",
                 "cvm_anlamli_fdr_005",
+                "tost_alpha",
+                "q95_mutlak_fark",
                 "tost_signed_p",
                 "tost_abs_p",
+                "tost_tail_abs_p",
                 "tost_genlik_p",
                 "tost_genlik_p_fdr",
                 "esdeger_genlik_raw_005",
                 "esdeger_genlik_005",
+                "q95_goreli_fark",
+                "tost_tail_rel_p",
                 "tost_sekil_p",
                 "tost_sekil_p_fdr",
                 "esdeger_sekil_raw_005",
@@ -697,10 +748,11 @@ def build_subregion_tables(
             "cdf_ks_ort": float(grp["cdf_ks_stat"].mean()),
             "cdf_cvm_ort": float(grp["cdf_cvm_stat"].mean()),
         }
+        if wilcoxon_enabled:
+            row_dict["anlamli_cift_sayisi"] = int(grp["anlamli_fdr_005"].sum())
         if include_stat_tests:
             row_dict.update(
                 {
-                    "anlamli_cift_sayisi": int(grp["anlamli_fdr_005"].sum()),
                     "ks_anlamli_cift_sayisi": int(grp["ks_anlamli_fdr_005"].sum()),
                     "cvm_anlamli_cift_sayisi": int(grp["cvm_anlamli_fdr_005"].sum()),
                     "esdeger_genlik_sayisi": int(grp["esdeger_genlik_005"].sum()),

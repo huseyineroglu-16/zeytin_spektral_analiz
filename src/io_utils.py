@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from shutil import copy2
+from tempfile import TemporaryDirectory
 from typing import Mapping, Sequence
 
 import numpy as np
@@ -286,68 +288,124 @@ def assert_no_nans(tables: Mapping[str, pd.DataFrame]) -> None:
             raise ValueError(f"Çıktı tablosunda beklenmeyen NaN değeri bulundu: '{name}' -> {nan_cols}")
 
 
+KNOWN_TABLE_CSV_NAMES: frozenset[str] = frozenset(
+    {
+        "Splice_Dogrulama.csv",
+        "Ham_vs_Splice_SAM.csv",
+        "Friedman_Ozet.csv",
+        "S1_Ikili_Sonuclar.csv",
+        "S1_Matris_SAM_Deg.csv",
+        "S1_Matris_Medyan_Fark.csv",
+        "S1_Matris_SID.csv",
+        "S1_Matris_SCM.csv",
+        "S1_Matris_CDF_KS.csv",
+        "S1_Matris_p_fdr.csv",
+        "S1_Matris_TOST_Sekil.csv",
+        "S2_Mekansal_D2.csv",
+        "S2_Mekansal_D1.csv",
+        "S2_AltGrup_Ozet.csv",
+        "S3_Zamansal.csv",
+        "Alt_Bolge_Detay.csv",
+        "Alt_Bolge_Ozet.csv",
+    }
+)
+
+
+def _publish_table_files(staging_dir: Path, destinations: Sequence[Path]) -> None:
+    """Yazımı tamamlanan tabloları yerleştirir, değiştirme hatasında eski dosyaları geri koyar."""
+    backup_dir = staging_dir / "previous"
+    backup_dir.mkdir()
+    published: list[Path] = []
+    try:
+        for destination in destinations:
+            if destination.is_file():
+                copy2(destination, backup_dir / destination.name)
+            (staging_dir / destination.name).replace(destination)
+            published.append(destination)
+    except OSError:
+        for destination in reversed(published):
+            backup = backup_dir / destination.name
+            if backup.is_file():
+                backup.replace(destination)
+            else:
+                destination.unlink()
+        raise
+
+
 def save_tables_excel_and_csv(
     tables: Mapping[str, pd.DataFrame],
     output_dir: str | Path,
     excel_filename: str = "tum_senaryolar_ozet.xlsx",
     matrix_sheets: Sequence[str] = (),
+    managed_csv_names: Sequence[str] | None = None,
 ) -> tuple[Path, list[Path]]:
-    """Tüm çıktı tablolarını tek bir çok sekmeli Excel dosyası ve ayrı CSV dosyaları olarak kaydeder."""
+    """Tüm çıktı tablolarını tek bir çok sekmeli Excel dosyası ve ayrı CSV dosyaları olarak kaydeder.
+
+    Yeni Excel ve CSV dosyaları hazırlandıktan sonra yerlerine alınır. Yalnızca
+    başarılı yazımın ardından programın eski modda ürettiği bilinen CSV'ler temizlenir.
+    """
     assert_no_nans(tables)
 
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
-    # Eski çalışma modundan kalma fazla CSV dosyalarını temizle
-    for old_csv in out_path.glob("*.csv"):
-        old_csv.unlink()
+    managed_set = (
+        KNOWN_TABLE_CSV_NAMES if managed_csv_names is None else frozenset(managed_csv_names)
+    )
 
     excel_path = out_path / excel_filename
     matrix_set = set(matrix_sheets)
-    csv_paths: list[Path] = []
+    csv_paths = [out_path / f"{sheet_name}.csv" for sheet_name in tables]
 
     header_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
     header_font = Font(color="FFFFFF", bold=True, size=10)
     index_fill = PatternFill(start_color="E9EDF4", end_color="E9EDF4", fill_type="solid")
     index_font = Font(bold=True, size=10)
 
-    with pd.ExcelWriter(excel_path, engine="openpyxl") as writer:
-        for sheet_name, df in tables.items():
-            if len(sheet_name) > 31:
-                raise ValueError(f"Excel sekme adı 31 karakteri aşamaz: '{sheet_name}'")
+    with TemporaryDirectory(prefix=".tables-", dir=out_path) as staging:
+        staging_dir = Path(staging)
+        with pd.ExcelWriter(staging_dir / excel_path.name, engine="openpyxl") as writer:
+            for (sheet_name, df), csv_path in zip(tables.items(), csv_paths):
+                if len(sheet_name) > 31:
+                    raise ValueError(f"Excel sekme adı 31 karakteri aşamaz: '{sheet_name}'")
 
-            include_index = sheet_name in matrix_set or df.index.name is not None
-            df.to_excel(writer, sheet_name=sheet_name, index=include_index)
+                include_index = sheet_name in matrix_set or df.index.name is not None
+                df.to_excel(writer, sheet_name=sheet_name, index=include_index)
+                df.to_csv(staging_dir / csv_path.name, index=include_index, encoding="utf-8-sig")
 
-            csv_file = out_path / f"{sheet_name}.csv"
-            df.to_csv(csv_file, index=include_index, encoding="utf-8-sig")
-            csv_paths.append(csv_file)
+                ws = writer.sheets[sheet_name]
+                ws.freeze_panes = "B2" if include_index else "A2"
 
-            ws = writer.sheets[sheet_name]
-            ws.freeze_panes = "B2" if include_index else "A2"
+                # Başlık satırını biçimlendir
+                for cell in ws[1]:
+                    cell.fill = header_fill
+                    cell.font = header_font
+                    cell.alignment = Alignment(horizontal="center", vertical="center")
 
-            # Başlık satırını biçimlendir
-            for cell in ws[1]:
-                cell.fill = header_fill
-                cell.font = header_font
-                cell.alignment = Alignment(horizontal="center", vertical="center")
+                # Matris sekmelerinde satır etiketlerini vurgula
+                if include_index:
+                    for row_idx in range(2, ws.max_row + 1):
+                        idx_cell = ws.cell(row=row_idx, column=1)
+                        idx_cell.fill = index_fill
+                        idx_cell.font = index_font
 
-            # Matris sekmelerinde satır etiketlerini vurgula
-            if include_index:
-                for row_idx in range(2, ws.max_row + 1):
-                    idx_cell = ws.cell(row=row_idx, column=1)
-                    idx_cell.fill = index_fill
-                    idx_cell.font = index_font
+                # Sütun genişliklerini içeriğe göre ayarla
+                for col_idx in range(1, ws.max_column + 1):
+                    col_letter = get_column_letter(col_idx)
+                    max_len = 0
+                    for row_idx in range(1, min(ws.max_row, 200) + 1):
+                        val = ws.cell(row=row_idx, column=col_idx).value
+                        if val is None:
+                            continue
+                        text = f"{val:.6g}" if isinstance(val, float) else str(val)
+                        max_len = max(max_len, len(text))
+                    ws.column_dimensions[col_letter].width = min(max(max_len + 3, 10), 34)
 
-            # Sütun genişliklerini içeriğe göre ayarla
-            for col_idx in range(1, ws.max_column + 1):
-                col_letter = get_column_letter(col_idx)
-                max_len = 0
-                for row_idx in range(1, min(ws.max_row, 200) + 1):
-                    val = ws.cell(row=row_idx, column=col_idx).value
-                    if val is None:
-                        continue
-                    text = f"{val:.6g}" if isinstance(val, float) else str(val)
-                    max_len = max(max_len, len(text))
-                ws.column_dimensions[col_letter].width = min(max(max_len + 3, 10), 34)
+        _publish_table_files(staging_dir, [excel_path, *csv_paths])
+
+    current_csv_names = {path.name for path in csv_paths}
+    for stale_name in managed_set - current_csv_names:
+        stale_csv = out_path / stale_name
+        if stale_csv.is_file():
+            stale_csv.unlink()
 
     return excel_path, csv_paths

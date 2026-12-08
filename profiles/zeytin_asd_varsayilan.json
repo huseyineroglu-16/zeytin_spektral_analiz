@@ -1,0 +1,39 @@
+{
+  "profil_adi": "Zeytin ASD Varsayılan Profili",
+  "aciklama": "Mevcut zeytin çeşitleri spektral benzerlik çalışmasının (350–2500 nm, 1 nm adım, 1733 geçerli bant) referans analiz profili.",
+  "cihaz_profili": {
+    "profil_id": "asd_fieldspec_4",
+    "marka": "ASD",
+    "model": "FieldSpec 4",
+    "seri_no": "",
+    "optik_prob": "Tabanca / Çıplak Fiber Prob",
+    "dedektor_gecisleri_nm": [1000.0, 1800.0],
+    "dalga_boyu_birimi": "nm",
+    "yansitim_olcegi": "oran",
+    "onerilen_isinma_dk": 15,
+    "radyans_isinma_dk": 60,
+    "kullanim_uyarisi": "ASD FieldSpec 4 için başlangıçta en az 15 dk (radyans/ışınım için en az 60 dk) ısınma süresi beklenmeli, optimizasyon yapılmalı ve ışık değişiminde beyaz referans yenilenmelidir."
+  },
+  "dalga_boyu_birimi": "nm",
+  "yansitim_olcegi": "oran",
+  "dislanan_araliklar_nm": [
+    [1350.0, 1460.0],
+    [1790.0, 1960.0],
+    [2365.0, 2500.0]
+  ],
+  "splice_modu": "multiplicative",
+  "splice_esigi": 0.002,
+  "junction_nm": 1000.0,
+  "uygulama_sirasi": "tekil",
+  "apply_savgol": false,
+  "savgol_window": 11,
+  "savgol_polyorder": 2,
+  "secili_metrikler": ["SAM", "MdAD", "SID", "SCM"],
+  "bolge_modu": "iki_bolgeli",
+  "karsilastirma_modu": "all_pairs",
+  "grup_anahtarlari": [],
+  "karsilastirma_alanlari": [],
+  "kosul_alani": "",
+  "kosul_degerleri": [],
+  "zeytin_sutun_ayristir": true
+}

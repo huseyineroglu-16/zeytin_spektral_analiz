@@ -1,0 +1,43 @@
+﻿senaryo,alt_grup,alt_grup_etiket,spektral_bolge,spektral_bolge_etiket,k_grup,gecerli_bant_sayisi,uygulanabilir,friedman_stat,p_value,kendalls_w,anlamli_005,not
+S1_Cesitler_Arasi,Enstitu_Ici_Cesitler,Enstitü İçi Çeşitler,Tum_Spektrum,Tüm Spektrum (350–2364 nm),14,1733,True,20047.097832000654,0.0,0.8898352271295066,True,Uygulandı
+S1_Cesitler_Arasi,Enstitu_Ici_Cesitler,Enstitü İçi Çeşitler,VIS,VIS (400–700 nm),14,301,True,3664.1912672045546,0.0,0.9364148395616035,True,Uygulandı
+S1_Cesitler_Arasi,Enstitu_Ici_Cesitler,Enstitü İçi Çeşitler,Red_Edge,Red-Edge (680–750 nm),14,71,True,842.2225352112673,1.2426799281028472e-171,0.9124837867944391,True,Uygulandı
+S1_Cesitler_Arasi,Enstitu_Ici_Cesitler,Enstitü İçi Çeşitler,NIR,NIR (750–1349 nm),14,600,True,7550.409904761909,0.0,0.9680012698412704,True,Uygulandı
+S1_Cesitler_Arasi,Enstitu_Ici_Cesitler,Enstitü İçi Çeşitler,SWIR1,SWIR1 (1461–1789 nm),14,329,True,4246.363786365611,0.0,0.9928369853555322,True,Uygulandı
+S1_Cesitler_Arasi,Enstitu_Ici_Cesitler,Enstitü İçi Çeşitler,SWIR2,SWIR2 (1961–2364 nm),14,404,True,5162.426025459688,0.0,0.9829447877874502,True,Uygulandı
+S2_Mekansal_D2,edremit,Edremit,Tum_Spektrum,Tüm Spektrum (350–2364 nm),5,1733,True,2330.65204847086,0.0,0.33621639475921233,True,Uygulandı
+S2_Mekansal_D2,edremit,Edremit,VIS,VIS (400–700 nm),5,301,True,1194.7827242524918,2.153838856879284e-257,0.9923444553592125,True,Uygulandı
+S2_Mekansal_D2,edremit,Edremit,Red_Edge,Red-Edge (680–750 nm),5,71,True,189.64507042253535,6.317770630934985e-40,0.667764332473716,True,Uygulandı
+S2_Mekansal_D2,edremit,Edremit,NIR,NIR (750–1349 nm),5,600,True,2211.097333333333,0.0,0.9212905555555555,True,Uygulandı
+S2_Mekansal_D2,edremit,Edremit,SWIR1,SWIR1 (1461–1789 nm),5,329,True,1262.2857142857147,4.9998282403284566e-272,0.959183673469388,True,Uygulandı
+S2_Mekansal_D2,edremit,Edremit,SWIR2,SWIR2 (1961–2364 nm),5,404,True,1563.2415841584152,0.0,0.9673524654445639,True,Uygulandı
+S2_Mekansal_D2,gemlik,Gemlik,Tum_Spektrum,Tüm Spektrum (350–2364 nm),4,1733,True,4662.631159838431,0.0,0.8968323061816562,True,Uygulandı
+S2_Mekansal_D2,gemlik,Gemlik,VIS,VIS (400–700 nm),4,301,True,726.3727574750828,4.011218431072993e-157,0.8043995099391836,True,Uygulandı
+S2_Mekansal_D2,gemlik,Gemlik,Red_Edge,Red-Edge (680–750 nm),4,71,True,212.99999999999977,6.543231918197479e-46,0.9999999999999989,True,Uygulandı
+S2_Mekansal_D2,gemlik,Gemlik,NIR,NIR (750–1349 nm),4,600,True,1800.0,0.0,1.0,True,Uygulandı
+S2_Mekansal_D2,gemlik,Gemlik,SWIR1,SWIR1 (1461–1789 nm),4,329,True,987.0,1.1890802519247789e-213,1.0,True,Uygulandı
+S2_Mekansal_D2,gemlik,Gemlik,SWIR2,SWIR2 (1961–2364 nm),4,404,True,1174.6336633663368,2.3377680058166518e-254,0.9691696892461524,True,Uygulandı
+S2_Mekansal_D2,memecik,Memecik,Tum_Spektrum,Tüm Spektrum (350–2364 nm),2,1733,False,0.0,1.0,0.0,False,k < 3 (ikili Wilcoxon yeterli)
+S2_Mekansal_D2,memecik,Memecik,VIS,VIS (400–700 nm),2,301,False,0.0,1.0,0.0,False,k < 3 (ikili Wilcoxon yeterli)
+S2_Mekansal_D2,memecik,Memecik,Red_Edge,Red-Edge (680–750 nm),2,71,False,0.0,1.0,0.0,False,k < 3 (ikili Wilcoxon yeterli)
+S2_Mekansal_D2,memecik,Memecik,NIR,NIR (750–1349 nm),2,600,False,0.0,1.0,0.0,False,k < 3 (ikili Wilcoxon yeterli)
+S2_Mekansal_D2,memecik,Memecik,SWIR1,SWIR1 (1461–1789 nm),2,329,False,0.0,1.0,0.0,False,k < 3 (ikili Wilcoxon yeterli)
+S2_Mekansal_D2,memecik,Memecik,SWIR2,SWIR2 (1961–2364 nm),2,404,False,0.0,1.0,0.0,False,k < 3 (ikili Wilcoxon yeterli)
+S2_Mekansal_D2,domat,Domat,Tum_Spektrum,Tüm Spektrum (350–2364 nm),2,1733,False,0.0,1.0,0.0,False,k < 3 (ikili Wilcoxon yeterli)
+S2_Mekansal_D2,domat,Domat,VIS,VIS (400–700 nm),2,301,False,0.0,1.0,0.0,False,k < 3 (ikili Wilcoxon yeterli)
+S2_Mekansal_D2,domat,Domat,Red_Edge,Red-Edge (680–750 nm),2,71,False,0.0,1.0,0.0,False,k < 3 (ikili Wilcoxon yeterli)
+S2_Mekansal_D2,domat,Domat,NIR,NIR (750–1349 nm),2,600,False,0.0,1.0,0.0,False,k < 3 (ikili Wilcoxon yeterli)
+S2_Mekansal_D2,domat,Domat,SWIR1,SWIR1 (1461–1789 nm),2,329,False,0.0,1.0,0.0,False,k < 3 (ikili Wilcoxon yeterli)
+S2_Mekansal_D2,domat,Domat,SWIR2,SWIR2 (1961–2364 nm),2,404,False,0.0,1.0,0.0,False,k < 3 (ikili Wilcoxon yeterli)
+S2_Mekansal_D1,edremit,Edremit,Tum_Spektrum,Tüm Spektrum (350–2364 nm),3,1733,True,2810.413156376224,0.0,0.8108520358846578,True,Uygulandı
+S2_Mekansal_D1,edremit,Edremit,VIS,VIS (400–700 nm),3,301,True,458.9568106312295,2.1816991150459405e-100,0.7623867286233048,True,Uygulandı
+S2_Mekansal_D1,edremit,Edremit,Red_Edge,Red-Edge (680–750 nm),3,71,True,142.0,1.4624862272512401e-31,1.0,True,Uygulandı
+S2_Mekansal_D1,edremit,Edremit,NIR,NIR (750–1349 nm),3,600,True,1198.003333333334,7.192527247653292e-261,0.9983361111111116,True,Uygulandı
+S2_Mekansal_D1,edremit,Edremit,SWIR1,SWIR1 (1461–1789 nm),3,329,True,496.8571428571431,1.2848199795341208e-108,0.7551020408163269,True,Uygulandı
+S2_Mekansal_D1,edremit,Edremit,SWIR2,SWIR2 (1961–2364 nm),3,404,True,676.1039603960398,1.5342297630963138e-147,0.8367623272228216,True,Uygulandı
+S2_Mekansal_D1,gemlik,Gemlik,Tum_Spektrum,Tüm Spektrum (350–2364 nm),3,1733,True,2661.34910559723,0.0,0.7678445197914685,True,Uygulandı
+S2_Mekansal_D1,gemlik,Gemlik,VIS,VIS (400–700 nm),3,301,True,466.49169435215936,5.042148643110259e-102,0.7749031467643843,True,Uygulandı
+S2_Mekansal_D1,gemlik,Gemlik,Red_Edge,Red-Edge (680–750 nm),3,71,True,142.0,1.4624862272512401e-31,1.0,True,Uygulandı
+S2_Mekansal_D1,gemlik,Gemlik,NIR,NIR (750–1349 nm),3,600,True,904.8133333333335,3.3287493176537077e-197,0.7540111111111113,True,Uygulandı
+S2_Mekansal_D1,gemlik,Gemlik,SWIR1,SWIR1 (1461–1789 nm),3,329,True,658.0,1.3095300051567846e-143,1.0,True,Uygulandı
+S2_Mekansal_D1,gemlik,Gemlik,SWIR2,SWIR2 (1961–2364 nm),3,404,True,808.0,3.5077554744097005e-176,1.0,True,Uygulandı

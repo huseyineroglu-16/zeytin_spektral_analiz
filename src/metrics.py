@@ -13,6 +13,7 @@ from typing import Mapping, Sequence
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.stats import (
+    binomtest,
     cramervonmises_2samp,
     false_discovery_control,
     friedmanchisquare,
@@ -42,15 +43,17 @@ SPECTRAL_REGION_LABELS: dict[str, str] = {
 DEFAULT_SID_EPS: float = 1e-10
 DEFAULT_TOST_DELTA_ABS: float = 0.01
 DEFAULT_TOST_DELTA_REL: float = 0.05
+DEFAULT_TOST_MAX_EXCEED_FRAC: float = 0.05
 
 
 @dataclass(frozen=True)
 class TostConfig:
-    """TOST eşdeğerlik testi tolerans yapılandırması."""
+    """Keşifsel bant-bazlı TOST eşdeğerlik testi tolerans yapılandırması."""
 
     delta_abs: float = DEFAULT_TOST_DELTA_ABS
     delta_rel: float = DEFAULT_TOST_DELTA_REL
     alpha: float = 0.05
+    max_exceed_frac: float = DEFAULT_TOST_MAX_EXCEED_FRAC
 
 
 def extract_valid_pair_with_wavelengths(
@@ -431,32 +434,50 @@ def compute_tost_equivalence(
     delta_abs: float = DEFAULT_TOST_DELTA_ABS,
     delta_rel: float = DEFAULT_TOST_DELTA_REL,
     alpha: float = 0.05,
+    max_exceed_frac: float = DEFAULT_TOST_MAX_EXCEED_FRAC,
     zero_tol: float = 1e-12,
 ) -> dict[str, float | bool]:
-    """Kesişen eğri korumalı iki seviyeli (genlik + şekil) parametrik olmayan TOST eşdeğerlik testi."""
-    if delta_abs <= 0.0 or delta_rel <= 0.0:
-        raise ValueError("TOST toleransları (delta_abs, delta_rel) pozitif olmalıdır.")
+    """Keşifsel bant-bazlı iki seviyeli (genlik + şekil) TOST eşdeğerlik testi.
+
+    Kesişen eğri ve yerel bant ayrışması koruması (Intersection–Union Test):
+    Yalnızca medyan/pseudomedyanı sınayan Wilcoxon testine ek olarak, toleransı aşan
+    bant oranının `max_exceed_frac` (varsayılan %5, yani 95. yüzdelik <= δ) altında
+    kaldığı tek yönlü kesin binom testiyle (`tost_tail_abs_p`, `tost_tail_rel_p`)
+    denetlenir. Böylece örneğin 200 bantta ±0.03 ayrışan iki eğri eşdeğer sayılmaz.
+
+    Not: Ardışık dalga boyları yüksek otokorelasyonlu olduğundan bu çıktı bağımsız
+    örnek/çeşit düzeyi çıkarım yerine geçmez; keşifsel bant-bazlı tanı ölçüsüdür.
+    """
+    if not (np.isfinite(delta_abs) and np.isfinite(delta_rel) and delta_abs > 0 and delta_rel > 0):
+        raise ValueError("TOST toleransları (delta_abs, delta_rel) sonlu ve pozitif olmalıdır.")
+    if not (0.0 < alpha < 1.0):
+        raise ValueError("TOST alpha (0, 1) açık aralığında olmalıdır.")
+    if not (0.0 < max_exceed_frac < 1.0):
+        raise ValueError("max_exceed_frac (0, 1) açık aralığında olmalıdır.")
 
     va, vb = extract_valid_pair(a, b, wavelengths=wavelengths, band_range=band_range)
+    n_bands = int(va.size)
 
-    # 1. Genlik Eşdeğerliği (işaretli TOST + sıkı mutlak sapma testi birleşimi)
+    # 1. Genlik Eşdeğerliği (işaretli TOST + mutlak sapma Wilcoxon + %95 üst kuyruk koruması)
     d = va - vb
     abs_d = np.abs(d)
     medyan_mutlak_fark = float(np.median(abs_d))
+    q95_mutlak_fark = float(np.quantile(abs_d, 0.95))
 
     p_low = _wilcoxon_one_sided(d + delta_abs, alternative="greater", zero_tol=zero_tol)
     p_high = _wilcoxon_one_sided(d - delta_abs, alternative="less", zero_tol=zero_tol)
     tost_signed_p = float(max(p_low, p_high))
 
-    if np.allclose(abs_d, 0.0, atol=zero_tol):
-        tost_abs_p = 0.0
-    else:
-        tost_abs_p = _wilcoxon_one_sided(abs_d - delta_abs, alternative="less", zero_tol=zero_tol)
+    tost_abs_p = _wilcoxon_one_sided(abs_d - delta_abs, alternative="less", zero_tol=zero_tol)
+    k_abs_exceed = int(np.count_nonzero(abs_d >= delta_abs))
+    tost_tail_abs_p = float(
+        binomtest(k_abs_exceed, n_bands, p=max_exceed_frac, alternative="less").pvalue
+    )
 
-    tost_genlik_p = float(max(tost_signed_p, tost_abs_p))
+    tost_genlik_p = float(max(tost_signed_p, tost_abs_p, tost_tail_abs_p))
     esdeger_genlik_raw_005 = bool(tost_genlik_p < alpha)
 
-    # 2. Şekil Eşdeğerliği (ölçekten bağımsız ortalama normalleştirilmiş mutlak sapma)
+    # 2. Şekil Eşdeğerliği (ölçekten bağımsız mutlak sapma + %95 üst kuyruk koruması)
     mean_a = float(np.mean(va))
     mean_b = float(np.mean(vb))
     if mean_a == 0.0 or mean_b == 0.0:
@@ -466,22 +487,32 @@ def compute_tost_equivalence(
     b_norm = vb / mean_b
     abs_dn = np.abs(a_norm - b_norm)
     medyan_goreli_fark = float(np.median(abs_dn))
+    q95_goreli_fark = float(np.quantile(abs_dn, 0.95))
 
-    if np.allclose(abs_dn, 0.0, atol=zero_tol):
-        tost_sekil_p = 0.0
-    else:
-        tost_sekil_p = _wilcoxon_one_sided(abs_dn - delta_rel, alternative="less", zero_tol=zero_tol)
+    tost_sekil_wilc_p = _wilcoxon_one_sided(
+        abs_dn - delta_rel, alternative="less", zero_tol=zero_tol
+    )
+    k_rel_exceed = int(np.count_nonzero(abs_dn >= delta_rel))
+    tost_tail_rel_p = float(
+        binomtest(k_rel_exceed, n_bands, p=max_exceed_frac, alternative="less").pvalue
+    )
 
+    tost_sekil_p = float(max(tost_sekil_wilc_p, tost_tail_rel_p))
     esdeger_sekil_raw_005 = bool(tost_sekil_p < alpha)
 
     return {
+        "tost_alpha": alpha,
         "medyan_mutlak_fark": medyan_mutlak_fark,
+        "q95_mutlak_fark": q95_mutlak_fark,
         "tost_signed_p": tost_signed_p,
         "tost_abs_p": tost_abs_p,
+        "tost_tail_abs_p": tost_tail_abs_p,
         "tost_genlik_p": tost_genlik_p,
         "esdeger_genlik_raw_005": esdeger_genlik_raw_005,
         "esdeger_genlik_005": esdeger_genlik_raw_005,
         "medyan_goreli_fark": medyan_goreli_fark,
+        "q95_goreli_fark": q95_goreli_fark,
+        "tost_tail_rel_p": tost_tail_rel_p,
         "tost_sekil_p": tost_sekil_p,
         "esdeger_sekil_raw_005": esdeger_sekil_raw_005,
         "esdeger_sekil_005": esdeger_sekil_raw_005,
@@ -496,13 +527,16 @@ def compute_pair_metrics(
     eps: float = DEFAULT_SID_EPS,
     delta_abs: float = DEFAULT_TOST_DELTA_ABS,
     delta_rel: float = DEFAULT_TOST_DELTA_REL,
+    max_exceed_frac: float = DEFAULT_TOST_MAX_EXCEED_FRAC,
     include_stat_tests: bool = False,
+    *,
+    include_wilcoxon: bool = False,
+    tost_alpha: float = 0.05,
 ) -> dict[str, float | int | bool]:
-    """İkili spektrum çifti `(a, b)` için fiziksel metrikleri (ve opsiyonel hipotez testlerini) hesaplar.
+    """İkili spektrum çifti `(a, b)` için fiziksel metrikleri (ve opsiyonel keşifsel testleri) hesaplar.
 
-    Varsayılan (`include_stat_tests=False`): yalnızca p-değersiz fiziksel benzerlik ve fark
-    ölçüleri (SAM, Medyan |ΔR|, Medyan Göreli Fark, SID, SCM, Spektral CDF-KS/CvM).
-    `include_stat_tests=True`: ek olarak Wilcoxon, 2-örneklemli K-S/CvM ve TOST p-değerlerini ekler.
+    `include_wilcoxon=True` ile eşleştirilmiş bant farklarından Wilcoxon istatistiği ve
+    ham p-değeri eklenir. `include_stat_tests=True` bütün keşifsel testleri etkinleştirir.
     """
     va, vb, wv_valid = extract_valid_pair_with_wavelengths(
         a, b, wavelengths=wavelengths, band_range=band_range
@@ -522,22 +556,24 @@ def compute_pair_metrics(
         "scm": scm,
     }
 
-    if include_stat_tests:
+    if include_wilcoxon or include_stat_tests:
         w_stat, p_raw = compute_wilcoxon(va, vb)
+        result.update(wilcoxon_stat=w_stat, p_raw=p_raw)
+
+    if include_stat_tests:
         dist_metrics = compute_cumulative_and_distribution_tests(
             va, vb, wavelengths=wv_valid, eps=eps
         )
         tost_metrics = compute_tost_equivalence(
-            va, vb, delta_abs=delta_abs, delta_rel=delta_rel
+            va,
+            vb,
+            delta_abs=delta_abs,
+            delta_rel=delta_rel,
+            alpha=tost_alpha,
+            max_exceed_frac=max_exceed_frac,
         )
-        result.update(
-            {
-                "wilcoxon_stat": w_stat,
-                "p_raw": p_raw,
-                **dist_metrics,
-                **tost_metrics,
-            }
-        )
+        result.update(dist_metrics)
+        result.update(tost_metrics)
     else:
         cdf_metrics = compute_cumulative_cdf_metrics(va, vb, wavelengths=wv_valid, eps=eps)
         result.update(cdf_metrics)
@@ -553,7 +589,11 @@ def compute_subregion_metrics(
     eps: float = DEFAULT_SID_EPS,
     delta_abs: float = DEFAULT_TOST_DELTA_ABS,
     delta_rel: float = DEFAULT_TOST_DELTA_REL,
+    max_exceed_frac: float = DEFAULT_TOST_MAX_EXCEED_FRAC,
     include_stat_tests: bool = False,
+    *,
+    include_wilcoxon: bool = False,
+    tost_alpha: float = 0.05,
 ) -> dict[str, dict[str, float | int | bool]]:
     """Tüm spektrum ve tanımlı spektral alt bölgeler için ikili metrikleri ayrı ayrı hesaplar."""
     return {
@@ -566,6 +606,9 @@ def compute_subregion_metrics(
             delta_abs=delta_abs,
             delta_rel=delta_rel,
             include_stat_tests=include_stat_tests,
+            include_wilcoxon=include_wilcoxon,
+            tost_alpha=tost_alpha,
+            max_exceed_frac=max_exceed_frac,
         )
         for region_name, band_range in regions.items()
     }
