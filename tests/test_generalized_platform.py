@@ -1035,3 +1035,295 @@ def test_450_spectra_inspect_and_analyze_handles_large_dataset(web_server_url: s
     sam_matrix = analyze_payload["matrices"]["SAM"]["values"]
     assert len(sam_matrix) == n_spectra
     assert len(sam_matrix[0]) == n_spectra
+
+
+def test_satellite_sentinel2_yamalak_excludes_self_and_detects_neighbor_switch(
+    web_server_url: str,
+) -> None:
+    """Sentinel-2 önizlemesinde hedef çeşit kendisiyle eşleşmemeli; Yamalak hamda Sarı Ulak, splice sonrası Memecik seçmelidir."""
+    sheets = load_all_sheets(OLIVE_EXCEL_PATH)
+    s1_raw = sheets["S1_Cesitler_Arasi"]
+    cols = [str(c) for c in s1_raw.columns]
+    yamalak_col = next(c for c in cols if "yamalak" in c.lower())
+    sari_ulak_col = next(c for c in cols if "sari_ulak" in c.lower())
+    memecik_col = next(c for c in cols if "memecik" in c.lower())
+
+    sat_res = preview_satellite_impact(
+        df_raw=s1_raw,
+        sensor_id="sentinel2_msi",
+        col_a=yamalak_col,
+        col_b=sari_ulak_col,
+        reference_cols=cols,
+        splice_mode="multiplicative",
+        deadband=0.002,
+        junction_nm=1000.0,
+    )
+    rm = sat_res["reference_matching"]
+    assert rm is not None
+    assert rm["aday_yok"] is False
+    assert all(a["referans"] != yamalak_col for a in rm["adaylar"])
+    assert rm["en_yakin_ham"] == sari_ulak_col
+    assert rm["en_yakin_duzeltilmis"] == memecik_col
+    assert rm["splice_duyarli"] is True
+
+    # Web API üzerinden de hedef kendisiyle eşleşmemeli
+    status, _, body = _http_post_json(f"{web_server_url}/api/olive/run", {})
+    assert status == 200
+    olive_payload = json.loads(body.decode("utf-8"))
+    status, _, body = _http_post_json(
+        f"{web_server_url}/api/satellite-preview",
+        {
+            "analysis_id": olive_payload["analysis_id"],
+            "sheet_name": "S1_Cesitler_Arasi",
+            "sensor_id": "sentinel2_msi",
+            "col_a": yamalak_col,
+            "col_b": sari_ulak_col,
+            "splice_modu": "multiplicative",
+        },
+    )
+    assert status == 200
+    api_sat = json.loads(body.decode("utf-8"))
+    api_rm = api_sat["reference_matching"]
+    assert api_rm["en_yakin_ham"] == sari_ulak_col
+    assert api_rm["en_yakin_duzeltilmis"] == memecik_col
+    assert all(a["referans"] != yamalak_col for a in api_rm["adaylar"])
+
+    # Yalnızca hedef sütun reference_cols olarak geçilirse aday_yok uyarısı verilmelidir
+    solo_res = preview_satellite_impact(
+        df_raw=s1_raw,
+        sensor_id="sentinel2_msi",
+        col_a=yamalak_col,
+        col_b=sari_ulak_col,
+        reference_cols=[yamalak_col],
+        splice_mode="multiplicative",
+    )
+    assert solo_res["reference_matching"]["aday_yok"] is True
+    assert solo_res["reference_matching"]["en_yakin_ham"] == ""
+    assert solo_res["reference_matching"]["en_yakin_duzeltilmis"] == ""
+
+
+def test_splice_preview_insufficient_common_bands_returns_nan_not_zero() -> None:
+    """Yalnızca 1 ortak geçerli bant bulunan çiftte ana analiz ve 3 splice önizlemesi sahte 0° yerine Hesaplanamadı (NaN) döndürmelidir."""
+    wv = np.array([500.0, 600.0, 999.0, 1000.0, 1001.0, 1002.0, 1003.0], dtype=np.float64)
+    a = np.array([0.12, np.nan, 0.40, 0.41, 0.43, 0.44, 0.45], dtype=np.float64)
+    b = np.array([0.25, 0.30, np.nan, np.nan, np.nan, np.nan, np.nan], dtype=np.float64)
+    df = pd.DataFrame({"A": a, "B": b}, index=pd.Index(wv, name="WV"))
+
+    main_res = compute_selected_metrics(a, b, wavelengths=wv, selected_metrics=("SAM", "MdAD", "SID", "SCM"))
+    assert main_res["yeterli_bant"] is False
+    assert np.isnan(main_res["sam_deg"])
+
+    preview = build_three_way_splice_preview(df, pair_cols=("A", "B"), sample_col="A")
+    pair_df = preview["pair_metrics_df"]
+    assert len(pair_df) == 3
+    for _, row in pair_df.iterrows():
+        assert bool(row["yeterli_bant"]) is False
+        assert row["durum"] == "Hesaplanamadı"
+        assert int(row["gecerli_bant_sayisi"]) == 1
+        assert np.isnan(row["sam_deg"])
+        assert np.isnan(row["mdad"])
+        assert np.isnan(row["sid"])
+        assert np.isnan(row["scm"])
+
+
+def test_cli_additive_splice_mode_generates_plots_without_keyerror(tmp_path: Path) -> None:
+    """`run_pipeline(..., splice_mode='additive', generate_plots=True)` KeyError vermeden grafikleri üretmelidir."""
+    res = run_pipeline(
+        input_path=OLIVE_EXCEL_PATH,
+        output_dir=tmp_path,
+        preprocess_config=PreprocessConfig(apply_splice=True, splice_mode="additive", apply_savgol=False),
+        generate_plots=True,
+    )
+    assert len(res["figure_paths"]) >= 8
+    assert (tmp_path / "figures" / "01_splice_duzeltme_kontrol.png").is_file()
+
+
+def test_satellite_nan_row_invariance_and_nonuniform_linear_reflectance() -> None:
+    """NaN satırlarını tutmakla silmek aynı kapsamı vermeli ve düzensiz doğrusal eğride yansıtım 0.5000 çıkmalıdır."""
+    from src.satellite import SatelliteSensor, SensorBand, convolve_to_sensor
+
+    sensor = SatelliteSensor(
+        sensor_id="test_1b",
+        sensor_name="Test Band",
+        sensor_type="Test",
+        bands=(SensorBand("B1", "Test 500", center_nm=500.0, fwhm_nm=20.0),),
+    )
+
+    # 1. Boş NaN satırlarını tutma vs çıkarma (yalnızca 499, 500, 501 sonlu)
+    wv_sparse = np.array([499.0, 500.0, 501.0], dtype=np.float64)
+    r_sparse = np.array([0.40, 0.50, 0.60], dtype=np.float64)
+    res_sparse = convolve_to_sensor(wv_sparse, r_sparse, sensor).iloc[0]
+
+    wv_grid = np.arange(470.0, 531.0, 1.0, dtype=np.float64)
+    r_grid = np.full_like(wv_grid, np.nan)
+    r_grid[(wv_grid >= 499.0) & (wv_grid <= 501.0)] = r_sparse
+    res_nan_grid = convolve_to_sensor(wv_grid, r_grid, sensor).iloc[0]
+
+    assert bool(res_sparse["gecerli"]) is False
+    assert bool(res_nan_grid["gecerli"]) is False
+    assert float(res_sparse["agirlik_kapsami"]) == pytest.approx(float(res_nan_grid["agirlik_kapsami"]), abs=1e-12)
+
+    # 2. Düzensiz örneklemede doğrusal eğri r(λ) = 0.5 + 0.01*(λ - 500)
+    wv_left = np.arange(470.0, 500.0, 1.0, dtype=np.float64)
+    wv_right = np.arange(500.0, 530.1, 5.0, dtype=np.float64)
+    wv_nonunif = np.concatenate([wv_left, wv_right])
+    r_nonunif = 0.5 + 0.01 * (wv_nonunif - 500.0)
+    res_nonunif = convolve_to_sensor(wv_nonunif, r_nonunif, sensor).iloc[0]
+
+    assert bool(res_nonunif["gecerli"]) is True
+    assert float(res_nonunif["yansitim"]) == pytest.approx(0.5000, abs=1e-6)
+
+
+def test_ham_vs_splice_partial_nan_preserves_valid_pair_ranks() -> None:
+    """Bir çiftin SAM değeri NaN olduğunda diğer geçerli çiftlerin sıraları 0'a sıfırlanmamalıdır."""
+    from src.general_analysis import _build_general_ham_vs_splice_df
+
+    wv = np.array([500.0, 550.0, 600.0, 650.0, 700.0], dtype=np.float64)
+    # C yalnızca 500 nm'de sonlu -> (A, C) ve (B, C) değil ama (A, C) için sadece 1 ortak bant ayarlanabilir
+    a = np.array([0.10, 0.20, 0.30, 0.40, 0.50], dtype=np.float64)
+    b = np.array([0.10, 0.24, 0.35, 0.42, 0.55], dtype=np.float64)
+    c = np.array([0.15, np.nan, np.nan, np.nan, np.nan], dtype=np.float64)
+    d = np.array([0.05, 0.12, 0.36, 0.48, 0.72], dtype=np.float64)
+    df = pd.DataFrame({"A": a, "B": b, "C": c, "D": d}, index=pd.Index(wv, name="WV"))
+    pairs = [
+        ("G", "A", "B", "", ""),
+        ("G", "A", "C", "", ""),
+        ("G", "A", "D", "", ""),
+    ]
+    labels = {"A": "A", "B": "B", "C": "C", "D": "D"}
+    out = _build_general_ham_vs_splice_df(
+        pairs=pairs,
+        label_map=labels,
+        df_ham=df,
+        df_spliced=df,
+        wavelengths=wv,
+        switch_info={},
+        splice_enabled=False,
+    )
+    row_ab = out.loc[(out["ornek_a"] == "A") & (out["ornek_b"] == "B")].iloc[0]
+    row_ac = out.loc[(out["ornek_a"] == "A") & (out["ornek_b"] == "C")].iloc[0]
+    row_ad = out.loc[(out["ornek_a"] == "A") & (out["ornek_b"] == "D")].iloc[0]
+
+    assert np.isnan(row_ac["sam_deg_ham"])
+    assert pd.isna(row_ac["sira_ham"])
+    assert {int(row_ab["sira_ham"]), int(row_ad["sira_ham"])} == {1, 2}
+    assert {int(row_ab["sira_splice"]), int(row_ad["sira_splice"])} == {1, 2}
+
+
+def test_micrometer_input_export_plot_uses_nm_axis_label(
+    web_server_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mikrometre girdisi nm'ye çevrilerek çizildiğinde /api/export grafiğe wavelength_unit='nm' aktarmalıdır."""
+    import src.web_app as web_app_mod
+
+    wvs_um = np.linspace(0.50, 0.70, 21)
+    df_um = pd.DataFrame(
+        {
+            "WV": wvs_um,
+            "S1": 0.10 + 0.30 * (wvs_um - 0.50) / 0.20,
+            "S2": 0.15 + 0.25 * (wvs_um - 0.50) / 0.20,
+        }
+    )
+    b64_csv = base64.b64encode(df_um.to_csv(index=False).encode("utf-8")).decode("ascii")
+
+    status, _, body = _http_post_json(
+        f"{web_server_url}/api/analyze",
+        {
+            "filename": "um_test.csv",
+            "content_base64": b64_csv,
+            "wv_unit": "um",
+            "selected_metrics": ["SAM"],
+        },
+    )
+    assert status == 200
+    an_payload = json.loads(body.decode("utf-8"))
+
+    captured: dict[str, Any] = {}
+    orig_export = web_app_mod.export_figure_png_or_pdf
+
+    def _spy_export(**kwargs: Any) -> bytes:
+        captured.update(kwargs)
+        return orig_export(**kwargs)
+
+    monkeypatch.setattr(web_app_mod, "export_figure_png_or_pdf", _spy_export)
+    status, _, body = _http_post_json(
+        f"{web_server_url}/api/export",
+        {
+            "analysis_id": an_payload["analysis_id"],
+            "export_type": "png",
+            "figure_kind": "multi_spectrum_and_diff",
+        },
+    )
+    assert status == 200
+    assert body[:8] == b"\x89PNG\r\n\x1a\n"
+    assert captured["payload"]["wavelength_unit"] == "nm"
+
+
+def test_nonuniform_savgol_preserves_linear_curve_across_step_change() -> None:
+    """1 nm'den 2 nm'ye adım değiştiren düzensiz dalga boylarında Savitzky-Golay doğrusal eğriyi bozmamalıdır."""
+    from src.preprocess import smooth_arbitrary_spectrum
+
+    wv1 = np.arange(490.0, 501.0, 1.0, dtype=np.float64)
+    wv2 = np.arange(502.0, 521.0, 2.0, dtype=np.float64)
+    wv = np.concatenate([wv1, wv2])
+    r_linear = 0.20 + 0.002857142857142857 * (wv - 490.0)
+    idx_504 = int(np.where(wv == 504.0)[0][0])
+
+    smoothed = smooth_arbitrary_spectrum(wv, r_linear, window_length=7, polyorder=2)
+    np.testing.assert_allclose(smoothed, r_linear, atol=1e-10)
+    assert float(smoothed[idx_504]) == pytest.approx(float(r_linear[idx_504]), abs=1e-10)
+
+
+def test_leave_one_tree_out_cv_prevents_replicate_leakage_and_builds_confusion_matrix() -> None:
+    """Bağımsız ağaç çapraz doğrulaması aynı ağacın tekrarlarını dışarıda tutmalı ve karışıklık matrisi üretmelidir."""
+    from src.general_analysis import evaluate_leave_one_tree_out
+
+    wv = np.arange(400.0, 901.0, 10.0, dtype=np.float64)
+    shape_a = 0.08 + 0.38 / (1.0 + np.exp(-(wv - 705.0) / 14.0))
+    shape_b = 0.10 + 0.30 / (1.0 + np.exp(-(wv - 730.0) / 18.0)) + 0.04 * np.sin((wv - 400.0) / 80.0)
+
+    df = pd.DataFrame(
+        {
+            "G_A1_R1": shape_a * 1.00,
+            "G_A1_R2": shape_a * 1.02,
+            "G_A2_R1": shape_a * 0.99,
+            "G_A2_R2": shape_a * 1.01,
+            "K_B1_R1": shape_b * 1.00,
+            "K_B1_R2": shape_b * 1.01,
+            "K_B2_R1": shape_b * 0.98,
+            "K_B2_R2": shape_b * 1.02,
+        },
+        index=pd.Index(wv, name="WV"),
+    )
+    records = [
+        SpektrumKaydi("G_A1_R1", "G_A1_R1", "G1 R1", tur_cesit="Gemlik", lokasyon_bahce_parsel="B1", agac_id="Agac1", tekrar_no="1"),
+        SpektrumKaydi("G_A1_R2", "G_A1_R2", "G1 R2", tur_cesit="Gemlik", lokasyon_bahce_parsel="B1", agac_id="Agac1", tekrar_no="2"),
+        SpektrumKaydi("G_A2_R1", "G_A2_R1", "G2 R1", tur_cesit="Gemlik", lokasyon_bahce_parsel="B1", agac_id="Agac2", tekrar_no="1"),
+        SpektrumKaydi("G_A2_R2", "G_A2_R2", "G2 R2", tur_cesit="Gemlik", lokasyon_bahce_parsel="B1", agac_id="Agac2", tekrar_no="2"),
+        SpektrumKaydi("K_B1_R1", "K_B1_R1", "K1 R1", tur_cesit="Kilis", lokasyon_bahce_parsel="B1", agac_id="Agac3", tekrar_no="1"),
+        SpektrumKaydi("K_B1_R2", "K_B1_R2", "K1 R2", tur_cesit="Kilis", lokasyon_bahce_parsel="B1", agac_id="Agac3", tekrar_no="2"),
+        SpektrumKaydi("K_B2_R1", "K_B2_R1", "K2 R1", tur_cesit="Kilis", lokasyon_bahce_parsel="B1", agac_id="Agac4", tekrar_no="1"),
+        SpektrumKaydi("K_B2_R2", "K_B2_R2", "K2 R2", tur_cesit="Kilis", lokasyon_bahce_parsel="B1", agac_id="Agac4", tekrar_no="2"),
+    ]
+    res = evaluate_leave_one_tree_out(df, records, wavelengths=wv)
+    assert res["uygulanabilir"] is True
+    assert res["degerlendirilen_agac_sayisi"] == 4
+    assert res["degerlendirilen_spektrum_sayisi"] == 8
+    assert res["agac_dogruluk_orani"] == pytest.approx(1.0)
+    assert res["spektrum_dogruluk_orani"] == pytest.approx(1.0)
+    assert res["karisan_ciftler"] == []
+    cm = res["karisiklik_matrisi"]
+    assert int(cm.loc["Gemlik", "Gemlik"]) == 2
+    assert int(cm.loc["Kilis", "Kilis"]) == 2
+    # Aynı ağacın tekrarı kendi referansı olamaz
+    assert all(
+        not r["en_yakin_referans_sutun"].startswith("G_A1_")
+        for r in res["agac_sonuclari_df"].to_dict(orient="records")
+        if r["agac_id"] == "Agac1"
+    )
+
+    # Çeşit başına yalnızca 1 ağaç olduğunda uygulanabilir False olmalıdır
+    single_tree_records = [r for r in records if r.agac_id in {"Agac1", "Agac3"}]
+    res_single = evaluate_leave_one_tree_out(df[["G_A1_R1", "G_A1_R2", "K_B1_R1", "K_B1_R2"]], single_tree_records, wavelengths=wv)
+    assert res_single["uygulanabilir"] is False

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 from dataclasses import dataclass
 from typing import Any, Sequence
 
@@ -321,6 +322,28 @@ def parse_custom_sensor_csv(
     )
 
 
+def _gaussian_segment_integrals(
+    x0: float,
+    x1: float,
+    y0: float,
+    y1: float,
+    center_nm: float,
+    sigma: float,
+) -> tuple[float, float]:
+    """[x0, x1] aralığında parçalı doğrusal y(x) ile Gaussian S(x) çarpımının analitik integrallerini döndürür."""
+    if x1 <= x0 or sigma <= 0.0:
+        return 0.0, 0.0
+    inv_root2_sig = 1.0 / (math.sqrt(2.0) * sigma)
+    t0 = (x0 - center_nm) * inv_root2_sig
+    t1 = (x1 - center_nm) * inv_root2_sig
+    i0 = sigma * math.sqrt(math.pi / 2.0) * float(erf(t1) - erf(t0))
+    i1 = -(sigma * sigma) * float(math.exp(-(t1 * t1)) - math.exp(-(t0 * t0)))
+    slope = (y1 - y0) / (x1 - x0)
+    intercept_at_center = y0 + slope * (center_nm - x0)
+    weighted_refl = intercept_at_center * i0 + slope * i1
+    return weighted_refl, i0
+
+
 def convolve_to_sensor(
     wavelengths: np.ndarray | Sequence[float],
     reflectance: np.ndarray | Sequence[float],
@@ -342,10 +365,24 @@ def convolve_to_sensor(
     if wv.size == 0:
         raise ValueError("wavelengths ve reflectance boş olamaz.")
 
-    finite_wv_mask = np.isfinite(wv)
-    finite_wv_vals = np.unique(np.sort(wv[finite_wv_mask]))
-    if finite_wv_vals.size >= 2:
-        wv_diffs = np.diff(finite_wv_vals)
+    # Yalnızca sonlu (NaN olmayan) ölçümleri kullan: dosyada NaN satırlarının
+    # tutulması veya çıkarılması birebir aynı kapsam ve yansıtım sonucunu vermelidir.
+    valid_all = np.isfinite(wv) & np.isfinite(r)
+    wv_v = wv[valid_all]
+    r_v = r[valid_all]
+    if wv_v.size > 0:
+        order = np.argsort(wv_v, kind="mergesort")
+        wv_v = wv_v[order]
+        r_v = r_v[order]
+        if wv_v.size > 1 and np.any(np.diff(wv_v) == 0.0):
+            uniq_wv, inv = np.unique(wv_v, return_inverse=True)
+            sums = np.bincount(inv, weights=r_v)
+            counts = np.bincount(inv)
+            wv_v = uniq_wv
+            r_v = sums / counts
+
+    if wv_v.size >= 2:
+        wv_diffs = np.diff(wv_v)
         pos_diffs = wv_diffs[wv_diffs > 0.0]
         global_med_step = float(np.median(pos_diffs)) if pos_diffs.size > 0 else np.inf
     else:
@@ -357,8 +394,14 @@ def convolve_to_sensor(
             raise ValueError(f"'{band.band_id}' bandı için FWHM pozitif olmalıdır.")
 
         half_window = 1.5 * band.fwhm_nm
-        in_window = finite_wv_mask & (np.abs(wv - band.center_nm) <= half_window)
-        if not np.any(in_window):
+        win_low = band.center_nm - half_window
+        win_high = band.center_nm + half_window
+        sigma = band.fwhm_nm / math.sqrt(2.0 * _FOUR_LN2)
+        total_band_integral = band.fwhm_nm * _TRUNCATED_GAUSSIAN_NORM
+
+        in_window = (wv_v >= win_low) & (wv_v <= win_high)
+        n_used = int(np.sum(in_window))
+        if n_used == 0 or total_band_integral <= 0.0:
             records.append(
                 {
                     "band_id": str(band.band_id),
@@ -375,48 +418,74 @@ def convolve_to_sensor(
             )
             continue
 
-        w_window = np.exp(-_FOUR_LN2 * ((wv[in_window] - band.center_nm) / band.fwhm_nm) ** 2)
-        total_grid_weight = float(np.sum(w_window))
+        x = wv_v[in_window]
+        y = r_v[in_window]
+        max_bridge_step = 0.85 * band.fwhm_nm
 
-        valid_in_window = in_window & np.isfinite(r)
-        n_used = int(np.sum(valid_in_window))
-        if n_used == 0 or total_grid_weight <= 0.0:
-            records.append(
-                {
-                    "band_id": str(band.band_id),
-                    "name": str(band.name),
-                    "center_nm": float(band.center_nm),
-                    "fwhm_nm": float(band.fwhm_nm),
-                    "region_hint": str(band.region_hint or _infer_region_hint(band.center_nm)),
-                    "yansitim": np.nan,
-                    "gecerli": False,
-                    "agirlik_kapsami": 0.0,
-                    "kullanilan_bant_sayisi": 0,
-                    "durum": OUT_OF_RANGE_STATUS,
-                }
-            )
-            continue
+        weighted_refl_integral = 0.0
+        covered_integral = 0.0
 
-        valid_wv = wv[valid_in_window]
-        w_valid = np.exp(-_FOUR_LN2 * ((valid_wv - band.center_nm) / band.fwhm_nm) ** 2)
-        valid_weight = float(np.sum(w_valid))
-        grid_coverage = float(np.clip(valid_weight / total_grid_weight, 0.0, 1.0))
+        # Sürekli ölçüm parçalarını belirle (büyük veri boşluklarını köprüleme)
+        run_start = 0
+        for idx in range(x.size):
+            is_run_end = idx == x.size - 1 or float(x[idx + 1] - x[idx]) > max_bridge_step
+            if not is_run_end:
+                continue
+            run_end = idx
 
-        # Su buharı bantları veri setinden tamamen çıkarılmışsa (NaN satırı yoksa)
-        # pencerenin yalnızca tek kanadındaki kuyruk noktalarının %100 görünmesini önle.
-        coverage = grid_coverage
-        if np.isfinite(global_med_step) and global_med_step <= band.fwhm_nm:
-            has_core = bool(np.any(np.abs(valid_wv - band.center_nm) <= 0.5 * band.fwhm_nm))
-            brackets_center = float(np.min(valid_wv)) <= band.center_nm <= float(np.max(valid_wv))
-            if not has_core or not brackets_center:
-                ideal_weight_sum = (_TRUNCATED_GAUSSIAN_NORM * band.fwhm_nm) / global_med_step
-                if ideal_weight_sum > 0.0:
-                    continuous_cov = float(np.clip(valid_weight / ideal_weight_sum, 0.0, 1.0))
-                    coverage = min(grid_coverage, continuous_cov)
+            # İç aralıkları parçalı doğrusal olarak integre et (düzensiz adımlarda Δλ ağırlıklı)
+            for k in range(run_start, run_end):
+                seg_num, seg_i0 = _gaussian_segment_integrals(
+                    float(x[k]),
+                    float(x[k + 1]),
+                    float(y[k]),
+                    float(y[k + 1]),
+                    band.center_nm,
+                    sigma,
+                )
+                weighted_refl_integral += seg_num
+                covered_integral += seg_i0
 
-        is_valid = coverage >= min_weight_coverage and valid_weight > 0.0
+            # Uç noktalar için pencere sınırları içinde kalan yarım-adım kapakları ekle
+            if run_end > run_start:
+                left_step = float(x[run_start + 1] - x[run_start])
+                right_step = float(x[run_end] - x[run_end - 1])
+            else:
+                fallback_step = (
+                    global_med_step
+                    if (np.isfinite(global_med_step) and global_med_step <= max_bridge_step)
+                    else 0.1 * band.fwhm_nm
+                )
+                left_step = fallback_step
+                right_step = fallback_step
+
+            left_half = min(0.5 * left_step, 0.25 * band.fwhm_nm)
+            right_half = min(0.5 * right_step, 0.25 * band.fwhm_nm)
+
+            cap_l0 = max(win_low, float(x[run_start]) - left_half)
+            cap_l1 = float(x[run_start])
+            if cap_l1 > cap_l0:
+                num_l, i0_l = _gaussian_segment_integrals(
+                    cap_l0, cap_l1, float(y[run_start]), float(y[run_start]), band.center_nm, sigma
+                )
+                weighted_refl_integral += num_l
+                covered_integral += i0_l
+
+            cap_r0 = float(x[run_end])
+            cap_r1 = min(win_high, float(x[run_end]) + right_half)
+            if cap_r1 > cap_r0:
+                num_r, i0_r = _gaussian_segment_integrals(
+                    cap_r0, cap_r1, float(y[run_end]), float(y[run_end]), band.center_nm, sigma
+                )
+                weighted_refl_integral += num_r
+                covered_integral += i0_r
+
+            run_start = idx + 1
+
+        coverage = float(np.clip(covered_integral / total_band_integral, 0.0, 1.0))
+        is_valid = coverage >= min_weight_coverage and covered_integral > 0.0
         if is_valid:
-            yansitim = float(np.sum(w_valid * r[valid_in_window]) / valid_weight)
+            yansitim = float(weighted_refl_integral / covered_integral)
             durum = VALID_STATUS
         else:
             yansitim = np.nan
@@ -730,64 +799,82 @@ def preview_satellite_impact(
     splice_duyarli = False
     reference_matching: dict[str, Any] | None = None
     if reference_cols:
-        ref_list = list(reference_cols)
-        for ref_col in ref_list:
+        for ref_col in reference_cols:
             if ref_col not in raw_sensor_df.columns or ref_col not in corr_sensor_df.columns:
                 raise ValueError(f"reference_cols içindeki sütun bulunamadı: {ref_col!r}")
 
-        ref_rows: list[dict[str, Any]] = []
-        for ref_col in ref_list:
-            raw_ref = raw_vectors[ref_col]
-            corr_ref = corr_vectors[ref_col]
-            valid_raw_ref = np.isfinite(raw_a) & np.isfinite(raw_ref)
-            valid_corr_ref = np.isfinite(corr_a) & np.isfinite(corr_ref)
+        ref_list = [rc for rc in reference_cols if str(rc) != str(resolved_col_a)]
+        if not ref_list:
+            reference_matching = {
+                "hedef_ornek": str(resolved_col_a),
+                "en_yakin_ham": "",
+                "en_yakin_duzeltilmis": "",
+                "splice_duyarli": False,
+                "aday_yok": True,
+                "mesaj": "Hedef spektrum dışında geçerli referans adayı bulunamadı.",
+                "adaylar": [],
+            }
+        else:
+            ref_rows: list[dict[str, Any]] = []
+            for ref_col in ref_list:
+                raw_ref = raw_vectors[ref_col]
+                corr_ref = corr_vectors[ref_col]
+                valid_raw_ref = np.isfinite(raw_a) & np.isfinite(raw_ref)
+                valid_corr_ref = np.isfinite(corr_a) & np.isfinite(corr_ref)
 
-            sam_deg_raw_ref: float | None = None
-            sam_deg_corr_ref: float | None = None
-            if int(np.sum(valid_raw_ref)) >= 2:
-                try:
-                    _, sam_deg_raw_ref = compute_sam(raw_a[valid_raw_ref], raw_ref[valid_raw_ref])
-                except ValueError:
-                    sam_deg_raw_ref = None
-            if int(np.sum(valid_corr_ref)) >= 2:
-                try:
-                    _, sam_deg_corr_ref = compute_sam(
-                        corr_a[valid_corr_ref], corr_ref[valid_corr_ref]
-                    )
-                except ValueError:
-                    sam_deg_corr_ref = None
+                sam_deg_raw_ref: float | None = None
+                sam_deg_corr_ref: float | None = None
+                if int(np.sum(valid_raw_ref)) >= 2:
+                    try:
+                        _, sam_deg_raw_ref = compute_sam(raw_a[valid_raw_ref], raw_ref[valid_raw_ref])
+                    except ValueError:
+                        sam_deg_raw_ref = None
+                if int(np.sum(valid_corr_ref)) >= 2:
+                    try:
+                        _, sam_deg_corr_ref = compute_sam(
+                            corr_a[valid_corr_ref], corr_ref[valid_corr_ref]
+                        )
+                    except ValueError:
+                        sam_deg_corr_ref = None
 
-            ref_rows.append(
-                {
-                    "referans": str(ref_col),
-                    "sam_deg_ham": sam_deg_raw_ref,
-                    "sam_deg_duzeltilmis": sam_deg_corr_ref,
-                }
+                ref_rows.append(
+                    {
+                        "referans": str(ref_col),
+                        "sam_deg_ham": sam_deg_raw_ref,
+                        "sam_deg_duzeltilmis": sam_deg_corr_ref,
+                    }
+                )
+
+            valid_raw_matches = [r for r in ref_rows if r["sam_deg_ham"] is not None]
+            valid_corr_matches = [r for r in ref_rows if r["sam_deg_duzeltilmis"] is not None]
+            closest_raw = (
+                min(valid_raw_matches, key=lambda item: float(item["sam_deg_ham"]))["referans"]
+                if valid_raw_matches
+                else ""
             )
+            closest_corr = (
+                min(valid_corr_matches, key=lambda item: float(item["sam_deg_duzeltilmis"]))["referans"]
+                if valid_corr_matches
+                else ""
+            )
+            no_valid_match = not closest_raw and not closest_corr
+            if closest_raw and closest_corr and closest_raw != closest_corr:
+                splice_duyarli = True
+                uyarilar.append(SENSITIVE_SPLICE_WARNING)
 
-        valid_raw_matches = [r for r in ref_rows if r["sam_deg_ham"] is not None]
-        valid_corr_matches = [r for r in ref_rows if r["sam_deg_duzeltilmis"] is not None]
-        closest_raw = (
-            min(valid_raw_matches, key=lambda item: float(item["sam_deg_ham"]))["referans"]
-            if valid_raw_matches
-            else ""
-        )
-        closest_corr = (
-            min(valid_corr_matches, key=lambda item: float(item["sam_deg_duzeltilmis"]))["referans"]
-            if valid_corr_matches
-            else ""
-        )
-        if closest_raw and closest_corr and closest_raw != closest_corr:
-            splice_duyarli = True
-            uyarilar.append(SENSITIVE_SPLICE_WARNING)
-
-        reference_matching = {
-            "hedef_ornek": str(resolved_col_a),
-            "en_yakin_ham": closest_raw,
-            "en_yakin_duzeltilmis": closest_corr,
-            "splice_duyarli": splice_duyarli,
-            "adaylar": ref_rows,
-        }
+            reference_matching = {
+                "hedef_ornek": str(resolved_col_a),
+                "en_yakin_ham": closest_raw,
+                "en_yakin_duzeltilmis": closest_corr,
+                "splice_duyarli": splice_duyarli,
+                "aday_yok": no_valid_match,
+                "mesaj": (
+                    "Hedef spektrum dışında geçerli referans adayı bulunamadı."
+                    if no_valid_match
+                    else ""
+                ),
+                "adaylar": ref_rows,
+            }
 
     return {
         "sensor": sensor,

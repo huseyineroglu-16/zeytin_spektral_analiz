@@ -1251,14 +1251,242 @@ def _build_general_ham_vs_splice_df(
             )
         df_out = pd.DataFrame(rows)
 
-    if df_out["sam_deg_ham"].notna().all():
+    ham_valid = df_out["sam_deg_ham"].notna()
+    spl_valid = df_out["sam_deg_splice"].notna()
+    if ham_valid.all():
         df_out["sira_ham"] = df_out["sam_deg_ham"].rank(method="min").astype(int)
-    if df_out["sam_deg_splice"].notna().all():
+    elif ham_valid.any():
+        df_out["sira_ham"] = df_out["sam_deg_ham"].where(ham_valid).rank(method="min")
+    else:
+        df_out["sira_ham"] = float("nan")
+
+    if spl_valid.all():
         df_out["sira_splice"] = df_out["sam_deg_splice"].rank(method="min").astype(int)
-    if df_out["sam_deg_ham"].notna().all() and df_out["sam_deg_splice"].notna().all():
+    elif spl_valid.any():
+        df_out["sira_splice"] = df_out["sam_deg_splice"].where(spl_valid).rank(method="min")
+    else:
+        df_out["sira_splice"] = float("nan")
+
+    both_valid = ham_valid & spl_valid
+    if both_valid.all():
         df_out["sira_degisimi"] = (df_out["sira_ham"] - df_out["sira_splice"]).astype(int)
+    elif both_valid.any():
+        df_out["sira_degisimi"] = np.where(
+            both_valid,
+            df_out["sira_ham"].astype(float) - df_out["sira_splice"].astype(float),
+            float("nan"),
+        )
+    else:
+        df_out["sira_degisimi"] = float("nan")
 
     return _ensure_no_null_strings(df_out)
+
+
+def evaluate_leave_one_tree_out(
+    df_proc: pd.DataFrame,
+    records: Sequence[SpektrumKaydi],
+    wavelengths: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Her ağacın tüm tekrarlarını dışarıda bırakarak bağımsız ağaç düzeyinde çeşit tanıma doğruluğunu ölçer."""
+    cols = [str(c) for c in df_proc.columns]
+    rec_map = _build_record_map(cols, records)
+    wv = (
+        np.asarray(wavelengths, dtype=np.float64)
+        if wavelengths is not None
+        else df_proc.index.to_numpy(dtype=np.float64)
+    )
+
+    tree_to_cols: dict[tuple[str, str, str], list[str]] = {}
+    col_to_tree: dict[str, tuple[str, str, str]] = {}
+    for col in cols:
+        rec = rec_map[col]
+        cesit = _extract_attr_str(rec, "tur_cesit")
+        agac_id = _extract_attr_str(rec, "agac_id")
+        lok = _extract_attr_str(rec, "lokasyon_bahce_parsel")
+        if not cesit or not agac_id:
+            continue
+        t_key = (cesit, lok, agac_id)
+        tree_to_cols.setdefault(t_key, []).append(col)
+        col_to_tree[col] = t_key
+
+    cesitler = sorted({tk[0] for tk in tree_to_cols})
+    all_trees = list(tree_to_cols.keys())
+    eval_trees = [
+        tk
+        for tk in all_trees
+        if any(other[0] == tk[0] and other != tk for other in all_trees)
+    ]
+
+    if len(cesitler) < 2 or not eval_trees:
+        return {
+            "uygulanabilir": False,
+            "mesaj": (
+                "Bağımsız ağaç düzeyinde doğrulama için en az 2 farklı çeşit ve her çeşit için "
+                "en az 2 bağımsız ağaç (`tur_cesit` ve `agac_id`) tanımlanmalıdır."
+            ),
+            "toplam_agac_sayisi": len(all_trees),
+            "degerlendirilen_agac_sayisi": 0,
+            "degerlendirilen_spektrum_sayisi": 0,
+            "cesitler": cesitler,
+            "agac_dogruluk_orani": float("nan"),
+            "spektrum_dogruluk_orani": float("nan"),
+            "karisiklik_matrisi": pd.DataFrame(),
+            "karisan_ciftler": [],
+            "agac_sonuclari_df": pd.DataFrame(),
+        }
+
+    eligible_cols = [c for tk in all_trees for c in tree_to_cols[tk]]
+    n_elig = len(eligible_cols)
+    elig_idx = {c: i for i, c in enumerate(eligible_cols)}
+    mat_elig = df_proc[eligible_cols].to_numpy(dtype=np.float64)
+
+    # Uygun olduğunda tüm uygun sütunlar arası SAM matrisini tek seferde vektörleştirilmiş hesapla
+    sam_mat = np.full((n_elig, n_elig), float("nan"), dtype=np.float64)
+    fin_wv = np.isfinite(wv)
+    m_w = mat_elig[fin_wv, :]
+    if m_w.shape[0] >= 2 and np.all(np.isfinite(m_w) == np.isfinite(m_w)[:, :1]):
+        V = m_w[np.isfinite(m_w)[:, 0], :]
+        if V.shape[0] >= 2:
+            norms = np.linalg.norm(V, axis=0)
+            zero_norm = norms == 0.0
+            safe_norms = np.where(zero_norm, 1.0, norms)
+            U = V / safe_norms[None, :]
+            G = np.clip(U.T @ U, -1.0, 1.0)
+            sam_mat = np.degrees(np.arccos(G))
+            np.fill_diagonal(sam_mat, float("nan"))
+            if np.any(zero_norm):
+                sam_mat[zero_norm, :] = float("nan")
+                sam_mat[:, zero_norm] = float("nan")
+    else:
+        for i in range(n_elig):
+            for j in range(i + 1, n_elig):
+                res = compute_selected_metrics(
+                    mat_elig[:, i],
+                    mat_elig[:, j],
+                    wavelengths=wv,
+                    selected_metrics=("SAM",),
+                )
+                val = float(res["sam_deg"])
+                sam_mat[i, j] = val
+                sam_mat[j, i] = val
+
+    confusion = pd.DataFrame(0, index=cesitler, columns=cesitler, dtype=int)
+    confusion.index.name = "Gercek_Cesit"
+
+    spec_total = 0
+    spec_correct = 0
+    tree_total = 0
+    tree_correct = 0
+    tree_rows: list[dict[str, Any]] = []
+
+    for tk in eval_trees:
+        true_cesit, lok, agac_id = tk
+        test_cols = tree_to_cols[tk]
+        ref_cols = [c for other_tk in all_trees if other_tk != tk for c in tree_to_cols[other_tk]]
+        ref_indices = np.array([elig_idx[c] for c in ref_cols], dtype=int)
+
+        # 1. Spektrum (tekrar) düzeyi 1-NN
+        spec_preds: list[str] = []
+        for tc in test_cols:
+            t_i = elig_idx[tc]
+            dists = sam_mat[t_i, ref_indices]
+            fin = np.where(np.isfinite(dists))[0]
+            if fin.size > 0:
+                best_pos = int(fin[int(np.argmin(dists[fin]))])
+                pred_c = col_to_tree[ref_cols[best_pos]][0]
+                spec_preds.append(pred_c)
+                spec_total += 1
+                if pred_c == true_cesit:
+                    spec_correct += 1
+
+        # 2. Ağaç düzeyi (ağacın tekrar ortalaması -> bağımsız ağaç referanslarına en yakın SAM)
+        tree_mat = df_proc[test_cols].to_numpy(dtype=np.float64)
+        valid_any = np.any(np.isfinite(tree_mat), axis=1)
+        tree_mean = np.full(tree_mat.shape[0], float("nan"), dtype=np.float64)
+        if np.any(valid_any):
+            tree_mean[valid_any] = np.nanmean(tree_mat[valid_any, :], axis=1)
+
+        best_ref_col = ""
+        best_sam = float("nan")
+        for rc in ref_cols:
+            res = compute_selected_metrics(
+                tree_mean,
+                mat_elig[:, elig_idx[rc]],
+                wavelengths=wv,
+                selected_metrics=("SAM",),
+            )
+            sam_val = float(res["sam_deg"])
+            if np.isfinite(sam_val) and (not np.isfinite(best_sam) or sam_val < best_sam):
+                best_sam = sam_val
+                best_ref_col = rc
+
+        if best_ref_col:
+            pred_tree_cesit = col_to_tree[best_ref_col][0]
+            ref_tk = col_to_tree[best_ref_col]
+            confusion.loc[true_cesit, pred_tree_cesit] += 1
+            tree_total += 1
+            is_correct = pred_tree_cesit == true_cesit
+            if is_correct:
+                tree_correct += 1
+            tree_rows.append(
+                {
+                    "gercek_cesit": true_cesit,
+                    "lokasyon": lok,
+                    "agac_id": agac_id,
+                    "tekrar_sayisi": len(test_cols),
+                    "tahmin_cesit": pred_tree_cesit,
+                    "dogru_mu": is_correct,
+                    "en_yakin_referans_sutun": best_ref_col,
+                    "en_yakin_referans_agac": f"{ref_tk[0]} | {ref_tk[2]}",
+                    "en_yakin_sam_deg": best_sam,
+                }
+            )
+
+    if tree_total == 0:
+        return {
+            "uygulanabilir": False,
+            "mesaj": "Değerlendirilebilir ağaçlar için geçerli SAM karşılaştırması hesaplanamadı.",
+            "toplam_agac_sayisi": len(all_trees),
+            "degerlendirilen_agac_sayisi": 0,
+            "degerlendirilen_spektrum_sayisi": spec_total,
+            "cesitler": cesitler,
+            "agac_dogruluk_orani": float("nan"),
+            "spektrum_dogruluk_orani": float("nan"),
+            "karisiklik_matrisi": pd.DataFrame(),
+            "karisan_ciftler": [],
+            "agac_sonuclari_df": pd.DataFrame(),
+        }
+
+    karisan_ciftler: list[dict[str, Any]] = []
+    for t_c in cesitler:
+        for p_c in cesitler:
+            if t_c != p_c:
+                cnt = int(confusion.loc[t_c, p_c])
+                if cnt > 0:
+                    karisan_ciftler.append({"gercek": t_c, "tahmin": p_c, "adet": cnt})
+    karisan_ciftler.sort(key=lambda item: -item["adet"])
+
+    tree_acc = float(tree_correct / tree_total)
+    spec_acc = float(spec_correct / spec_total) if spec_total > 0 else float("nan")
+    agac_df = _ensure_no_null_strings(pd.DataFrame(tree_rows))
+
+    return {
+        "uygulanabilir": True,
+        "mesaj": (
+            f"Bağımsız ağaç doğrulaması: {tree_total} ağaçta %{tree_acc * 100.0:.1f} "
+            f"({tree_correct}/{tree_total}), spektrum düzeyinde %{spec_acc * 100.0:.1f} "
+            f"({spec_correct}/{spec_total}) doğruluk."
+        ),
+        "toplam_agac_sayisi": len(all_trees),
+        "degerlendirilen_agac_sayisi": tree_total,
+        "degerlendirilen_spektrum_sayisi": spec_total,
+        "cesitler": cesitler,
+        "agac_dogruluk_orani": tree_acc,
+        "spektrum_dogruluk_orani": spec_acc,
+        "karisiklik_matrisi": confusion,
+        "karisan_ciftler": karisan_ciftler,
+        "agac_sonuclari_df": agac_df,
+    }
 
 
 def _regional_columns(selected_metrics: Sequence[str]) -> list[str]:
@@ -1508,6 +1736,9 @@ def run_general_comparison(
                 f"Yetersiz bant uyarısı: {', '.join(insufficient_regions)} bölgesinde en az 2 geçerli bant bulunamadı."
             )
 
+    # 9. Bağımsız ağaç düzeyinde çapraz doğrulama (Leave-One-Tree-Out)
+    tree_cv = evaluate_leave_one_tree_out(df_proc, rec_list, wavelengths=wv)
+
     tables: dict[str, pd.DataFrame] = {
         "Tam_Spektrum_Sonuclar": full_df,
         "Bolgesel_Sonuclar": regional_df,
@@ -1515,6 +1746,9 @@ def run_general_comparison(
         "Ham_vs_Splice_SAM": ham_vs_splice_df,
         "Splice_Duyarlilik": splice_sensitivity_df,
     }
+    if tree_cv.get("uygulanabilir"):
+        tables["Agac_Capraz_Dogrulama"] = tree_cv["agac_sonuclari_df"]
+        tables["Agac_Karisiklik_Matrisi"] = tree_cv["karisiklik_matrisi"]
     for metric, mat_df in matrices.items():
         tables[f"Matris_{metric}"] = mat_df
 
@@ -1532,6 +1766,7 @@ def run_general_comparison(
         "splice_validation_df": splice_validation_df,
         "ham_vs_splice_df": ham_vs_splice_df,
         "splice_sensitivity_df": splice_sensitivity_df,
+        "tree_cv": tree_cv,
         "splice_duyarli_ornekler": switched_cols,
         "splice_duyarli_sayisi": len(switched_cols),
         "sampling_summary": sampling_summary,

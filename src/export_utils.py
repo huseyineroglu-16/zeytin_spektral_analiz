@@ -296,6 +296,9 @@ def _render_multi_spectrum_and_diff(
 
     _style_axis(ax_bot)
     wv_unit = str(payload.get("wavelength_unit", "nm"))
+    fin_wv_check = wv[np.isfinite(wv)]
+    if wv_unit in {"um", "µm"} and fin_wv_check.size > 0 and float(np.nanmax(fin_wv_check)) > 50.0:
+        wv_unit = "nm"
     ax_bot.set_xlabel(f"Dalga Boyu ({wv_unit})", fontsize=10.5, color="#0F172A")
     ax_bot.set_ylabel("Fark (A − B)", fontsize=10.5, color="#0F172A")
     ax_bot.set_title(f"Spektral Fark Eğrisi ({label_a} − {label_b})", fontsize=10.5, fontweight="bold", color="#0F172A", pad=6)

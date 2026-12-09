@@ -1448,26 +1448,40 @@
       pairByMode[r.mod] = r;
     });
 
+    const insufficientWarnings = [];
     const tbody = $("splice-comparison-table").querySelector("tbody");
     tbody.innerHTML = summaryRows
       .map((s) => {
         const p = pairByMode[s.mod] || {};
-        const fmt = (v, d = 4) => (v == null || !Number.isFinite(Number(v)) ? "—" : Number(v).toFixed(d));
+        const hasEnough = p.yeterli_bant !== false;
+        if (!hasEnough && p.uyari) insufficientWarnings.push(`${s.mod_etiketi}: ${p.uyari}`);
+        const fmt = (v, d = 4) => {
+          if (v == null || !Number.isFinite(Number(v))) return hasEnough ? "—" : "Hesaplanamadı";
+          return Number(v).toFixed(d);
+        };
+        const fmt800 = (v) =>
+          v == null || !Number.isFinite(Number(v)) ? "—" : Number(v).toFixed(5);
         return `
           <tr>
             <td><strong>${escapeHtml(s.mod_etiketi)}</strong></td>
             <td>${s.splice_uygulanan_sayisi} / ${s.toplam_ornek}</td>
-            <td>${fmt(s.medyan_duzeltme_degeri, 5)}</td>
+            <td>${s.medyan_duzeltme_degeri != null && Number.isFinite(Number(s.medyan_duzeltme_degeri)) ? Number(s.medyan_duzeltme_degeri).toFixed(5) : "—"}</td>
             <td>${fmt(p.sam_deg, 4)}</td>
             <td>${fmt(p.mdad, 5)}</td>
             <td>${fmt(p.sid, 5)}</td>
             <td>${fmt(p.scm, 4)}</td>
-            <td>${fmt(p.abs_delta_r_800, 5)}</td>
+            <td>${fmt800(p.abs_delta_r_800)}</td>
             <td>${s.toplam_negatif_bant_sayisi > 0 ? `<span class="badge badge-danger">${s.toplam_negatif_bant_sayisi} (${escapeHtml(s.negatif_aralik_nm)})</span>` : "0"}</td>
           </tr>
         `;
       })
       .join("");
+
+    if (insufficientWarnings.length) {
+      const prevText = negBox.classList.contains("hidden") ? "" : negBox.textContent + "  |  ";
+      negBox.textContent = prevText + insufficientWarnings[0];
+      negBox.className = "alert-box";
+    }
   }
 
   function setupHiDpiCanvas(canvas, defaultH = 260) {
@@ -2581,10 +2595,71 @@
     });
   }
 
+  function renderTreeCvCard() {
+    const card = $("tree-cv-card");
+    const badge = $("tree-cv-badge");
+    const body = $("tree-cv-body");
+    const sheet = activeSheetData();
+    if (!card || !body || !badge) return;
+    const tcv = sheet && sheet.tree_cv ? sheet.tree_cv : null;
+    if (!tcv || !tcv.uygulanabilir) {
+      badge.className = "badge";
+      badge.textContent = "Devre Dışı";
+      body.innerHTML = `<div class="muted-note">${escapeHtml((tcv && tcv.mesaj) || "Bağımsız ağaç çapraz doğrulaması için en az 2 çeşit ve çeşit başına 2+ bağımsız ağaç (tür/çeşit + ağaç ID) gereklidir.")}</div>`;
+      return;
+    }
+
+    const treePct = (Number(tcv.agac_dogruluk_orani || 0) * 100).toFixed(1);
+    const specPct = (Number(tcv.spektrum_dogruluk_orani || 0) * 100).toFixed(1);
+    badge.className = "badge badge-ok";
+    badge.textContent = `Ağaç Doğruluğu: %${treePct}`;
+
+    const cm = tcv.karisiklik_matrisi || {};
+    const labels = cm.labels || [];
+    const values = cm.values || [];
+    let matrixHtml = "";
+    if (labels.length) {
+      const thead =
+        "<tr><th>Gerçek \\ Tahmin</th>" +
+        labels.map((l) => `<th>${escapeHtml(l)}</th>`).join("") +
+        "</tr>";
+      const tbody = labels
+        .map(
+          (rowLbl, rIdx) =>
+            `<tr><td><strong>${escapeHtml(rowLbl)}</strong></td>` +
+            labels
+              .map((_, cIdx) => {
+                const v = (values[rIdx] || [])[cIdx] ?? 0;
+                return `<td>${escapeHtml(v)}</td>`;
+              })
+              .join("") +
+            "</tr>"
+        )
+        .join("");
+      matrixHtml = `<div class="table-scroll" style="margin-top:8px;"><table><thead>${thead}</thead><tbody>${tbody}</tbody></table></div>`;
+    }
+
+    const confused = tcv.karisan_ciftler || [];
+    const confusedTxt = confused.length
+      ? "Karışan çeşitler: " +
+        confused.map((c) => `${c.gercek} → ${c.tahmin} (${c.adet})`).join(", ")
+      : "Hiçbir ağaç farklı çeşitle karışmadı.";
+
+    body.innerHTML = `
+      <div class="badge-row">
+        <span class="badge badge-ok">Ağaç Düzeyi: %${treePct} (${escapeHtml(tcv.degerlendirilen_agac_sayisi)} ağaç)</span>
+        <span class="badge badge-info">Spektrum Düzeyi: %${specPct} (${escapeHtml(tcv.degerlendirilen_spektrum_sayisi)} spektrum)</span>
+      </div>
+      <div class="muted-note" style="margin-top:4px;">${escapeHtml(confusedTxt)}</div>
+      ${matrixHtml}
+    `;
+  }
+
   function refreshVisualizationAndMetrics() {
     renderComparisonSidePanel();
     renderHeatmapSelectedPairBar();
     renderPairsSummaryTable();
+    renderTreeCvCard();
     if (state.currentStep === 4) {
       if (state.activeSubtab === "curves") {
         renderSpectraAndDiff();
@@ -2634,27 +2709,53 @@
       Bolge_2_SWIR: "Bölge 2: SWIR (>1000 nm)",
     };
 
-    samGrid.innerHTML = samRows
-      .map((row) => {
-        const title = regionTitleMap[row.bolge] || row.bolge;
-        if (!row.yeterli_bant) {
-          return `
-            <div class="region-card">
-              <div class="region-card-title"><span>${escapeHtml(title)}</span><span class="badge badge-warn">${row.gecerli_bant_sayisi} bant</span></div>
-              <div class="alert-box" style="margin:0;padding:5px 8px;font-size:11.5px;">${escapeHtml(row.mesaj || "Bu bölgede SAM için yeterli bant yok")}</div>
-            </div>
-          `;
-        }
-        return `
+    const sheetRef = activeSheetData();
+    let refMatchHtml = "";
+    const rm = data.reference_matching;
+    if (rm) {
+      const targetLbl = sheetRef ? curveLabel(sheetRef, rm.hedef_ornek) : rm.hedef_ornek;
+      if (rm.aday_yok) {
+        refMatchHtml = `
           <div class="region-card">
-            <div class="region-card-title"><span>${escapeHtml(title)}</span><span class="badge badge-ok">${row.gecerli_bant_sayisi} bant</span></div>
-            <div class="metric-kv"><span>Ham SAM</span><strong>${Number(row.sam_deg_ham).toFixed(4)}°</strong></div>
-            <div class="metric-kv"><span>Düzeltilmiş SAM</span><strong>${Number(row.sam_deg_duzeltilmis).toFixed(4)}°</strong></div>
-            <div class="metric-kv"><span>Fark</span><strong>${Number(row.sam_deg_fark) >= 0 ? "+" : ""}${Number(row.sam_deg_fark).toFixed(4)}°</strong></div>
+            <div class="region-card-title"><span>Referans Eşleşme (${escapeHtml(targetLbl)})</span><span class="badge badge-warn">Aday Yok</span></div>
+            <div class="alert-box" style="margin:0;padding:5px 8px;font-size:11.5px;">${escapeHtml(rm.mesaj || "Geçerli referans adayı bulunamadı.")}</div>
           </div>
         `;
-      })
-      .join("");
+      } else {
+        const rawLbl = sheetRef ? curveLabel(sheetRef, rm.en_yakin_ham) : rm.en_yakin_ham;
+        const corrLbl = sheetRef ? curveLabel(sheetRef, rm.en_yakin_duzeltilmis) : rm.en_yakin_duzeltilmis;
+        refMatchHtml = `
+          <div class="region-card">
+            <div class="region-card-title"><span>Referans Eşleşme (${escapeHtml(targetLbl)})</span><span class="badge ${rm.splice_duyarli ? "badge-danger" : "badge-ok"}">${rm.splice_duyarli ? "Değişti" : "Tutarlı"}</span></div>
+            <div class="metric-kv"><span>Ham En Yakın</span><strong>${escapeHtml(rawLbl || "—")}</strong></div>
+            <div class="metric-kv"><span>Düzeltilmiş En Yakın</span><strong>${escapeHtml(corrLbl || "—")}</strong></div>
+          </div>
+        `;
+      }
+    }
+
+    samGrid.innerHTML =
+      samRows
+        .map((row) => {
+          const title = regionTitleMap[row.bolge] || row.bolge;
+          if (!row.yeterli_bant) {
+            return `
+              <div class="region-card">
+                <div class="region-card-title"><span>${escapeHtml(title)}</span><span class="badge badge-warn">${row.gecerli_bant_sayisi} bant</span></div>
+                <div class="alert-box" style="margin:0;padding:5px 8px;font-size:11.5px;">${escapeHtml(row.mesaj || "Bu bölgede SAM için yeterli bant yok")}</div>
+              </div>
+            `;
+          }
+          return `
+            <div class="region-card">
+              <div class="region-card-title"><span>${escapeHtml(title)}</span><span class="badge badge-ok">${row.gecerli_bant_sayisi} bant</span></div>
+              <div class="metric-kv"><span>Ham SAM</span><strong>${Number(row.sam_deg_ham).toFixed(4)}°</strong></div>
+              <div class="metric-kv"><span>Düzeltilmiş SAM</span><strong>${Number(row.sam_deg_duzeltilmis).toFixed(4)}°</strong></div>
+              <div class="metric-kv"><span>Fark</span><strong>${Number(row.sam_deg_fark) >= 0 ? "+" : ""}${Number(row.sam_deg_fark).toFixed(4)}°</strong></div>
+            </div>
+          `;
+        })
+        .join("") + refMatchHtml;
 
     $("satellite-sensitivity-badge").classList.toggle("hidden", !data.splice_duyarli);
 

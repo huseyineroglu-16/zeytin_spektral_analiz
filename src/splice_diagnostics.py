@@ -323,7 +323,7 @@ def _records_to_typed_df(
     if not records:
         empty_cols: dict[str, pd.Series] = {}
         for col_name, kind in schema:
-            if kind == "float":
+            if kind in {"float", "float_nullable"}:
                 empty_cols[col_name] = pd.Series(dtype="float64")
             elif kind == "int":
                 empty_cols[col_name] = pd.Series(dtype="int64")
@@ -340,6 +340,12 @@ def _records_to_typed_df(
             val = row.get(col_name)
             if kind == "str":
                 clean_row[col_name] = "" if val is None else str(val)
+            elif kind == "float_nullable":
+                if val is None:
+                    clean_row[col_name] = float("nan")
+                else:
+                    f_val = float(val)
+                    clean_row[col_name] = f_val if np.isfinite(f_val) else float("nan")
             elif kind == "float":
                 f_val = 0.0 if val is None else float(val)
                 clean_row[col_name] = f_val if np.isfinite(f_val) else 0.0
@@ -1043,20 +1049,30 @@ def _safe_pair_metrics_for_mode(
     """İki spektral vektör için SAM, MdAD, SID, SCM ve |ΔR(800)| değerlerini güvenle hesaplar."""
     valid_mask = np.isfinite(wv) & np.isfinite(a) & np.isfinite(b)
     valid_count = int(np.sum(valid_mask))
+
+    abs_delta_800 = float("nan")
+    if band_800_idx is not None and np.isfinite(a[band_800_idx]) and np.isfinite(b[band_800_idx]):
+        abs_delta_800 = float(abs(float(a[band_800_idx]) - float(b[band_800_idx])))
+
     if valid_count < 2:
         return {
-            "sam_deg": 0.0,
-            "mdad": 0.0,
-            "sid": 0.0,
-            "scm": 0.0,
-            "abs_delta_r_800": 0.0,
+            "sam_deg": float("nan"),
+            "mdad": float("nan"),
+            "sid": float("nan"),
+            "scm": float("nan"),
+            "abs_delta_r_800": abs_delta_800,
             "gecerli_bant_sayisi": valid_count,
+            "yeterli_bant": False,
+            "durum": "Hesaplanamadı",
+            "uyari": "Bu çift için yeterli ortak geçerli bant yok (en az 2 geçerli bant gerekir)",
         }
 
+    warnings: list[str] = []
     try:
         _, sam_deg = compute_sam(a, b, wavelengths=wv)
-    except ValueError:
-        sam_deg = 0.0
+    except ValueError as exc:
+        sam_deg = float("nan")
+        warnings.append(str(exc))
     try:
         amp = compute_amplitude_difference_metrics(a, b, wavelengths=wv)
         mdad = float(amp["medyan_mutlak_fark"])
@@ -1064,24 +1080,25 @@ def _safe_pair_metrics_for_mode(
         mdad = float(np.median(np.abs(a[valid_mask] - b[valid_mask])))
     try:
         sid = compute_sid(a, b, wavelengths=wv)
-    except ValueError:
-        sid = 0.0
+    except ValueError as exc:
+        sid = float("nan")
+        warnings.append(str(exc))
     try:
         scm = compute_scm(a, b, wavelengths=wv)
-    except ValueError:
-        scm = 0.0
-
-    abs_delta_800 = 0.0
-    if band_800_idx is not None and np.isfinite(a[band_800_idx]) and np.isfinite(b[band_800_idx]):
-        abs_delta_800 = float(abs(float(a[band_800_idx]) - float(b[band_800_idx])))
+    except ValueError as exc:
+        scm = float("nan")
+        warnings.append(str(exc))
 
     return {
-        "sam_deg": float(sam_deg),
-        "mdad": float(mdad),
-        "sid": float(sid),
-        "scm": float(scm),
+        "sam_deg": float(sam_deg) if np.isfinite(sam_deg) else float("nan"),
+        "mdad": float(mdad) if np.isfinite(mdad) else float("nan"),
+        "sid": float(sid) if np.isfinite(sid) else float("nan"),
+        "scm": float(scm) if np.isfinite(scm) else float("nan"),
         "abs_delta_r_800": abs_delta_800,
         "gecerli_bant_sayisi": valid_count,
+        "yeterli_bant": True,
+        "durum": "Hesaplandı",
+        "uyari": "; ".join(dict.fromkeys(w for w in warnings if w)),
     }
 
 
@@ -1371,6 +1388,9 @@ def build_three_way_splice_preview(
                     "abs_delta_r_800": metrics_res["abs_delta_r_800"],
                     "bant_800_nm": float(pair_800_nm),
                     "gecerli_bant_sayisi": metrics_res["gecerli_bant_sayisi"],
+                    "yeterli_bant": metrics_res["yeterli_bant"],
+                    "durum": metrics_res["durum"],
+                    "uyari": metrics_res["uyari"],
                 }
             )
 
@@ -1381,13 +1401,16 @@ def build_three_way_splice_preview(
             ("mod_etiketi", "str"),
             ("sutun_a", "str"),
             ("sutun_b", "str"),
-            ("sam_deg", "float"),
-            ("mdad", "float"),
-            ("sid", "float"),
-            ("scm", "float"),
-            ("abs_delta_r_800", "float"),
+            ("sam_deg", "float_nullable"),
+            ("mdad", "float_nullable"),
+            ("sid", "float_nullable"),
+            ("scm", "float_nullable"),
+            ("abs_delta_r_800", "float_nullable"),
             ("bant_800_nm", "float"),
             ("gecerli_bant_sayisi", "int"),
+            ("yeterli_bant", "bool"),
+            ("durum", "str"),
+            ("uyari", "str"),
         ),
     )
 

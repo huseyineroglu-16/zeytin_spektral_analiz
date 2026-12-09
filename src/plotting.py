@@ -238,10 +238,24 @@ def plot_splice_control(
             ax1.scatter([nm], [corr_spec[idx_nm]], color="#047857", s=48, zorder=6, label=lbl)
 
     ax1.axvline(transition_nm, color="#D97706", lw=1.1, ls=":")
+    splice_modu = str(sample_row.get("splice_modu", "multiplicative")).strip().lower()
+    if splice_modu == "additive":
+        offset_val = float(sample_row.get("duzeltme_degeri", 0.0))
+        mod_satiri = f"Toplamsal Ofset (ΔR): {offset_val:+.5f}"
+    elif splice_modu == "none":
+        mod_satiri = "Splice Modu: Düzeltmesiz (kapalı)"
+    else:
+        ratio_val = (
+            float(sample_row["duzeltme_katsayisi"])
+            if "duzeltme_katsayisi" in sample_row.index and pd.notna(sample_row["duzeltme_katsayisi"])
+            else float(sample_row.get("duzeltme_degeri", 1.0))
+        )
+        mod_satiri = f"Çarpan Oranı (ratio): {ratio_val:.5f}"
+
     info_text = (
         f"Önce Δ({next_nm}−{junction_nm}): {sample_row['sicrama_once']:+.5f}\n"
         f"Sonra Δ({next_nm}−{junction_nm}): {sample_row['sicrama_sonra']:+.5f}\n"
-        f"Çarpan Oranı (ratio): {sample_row['duzeltme_katsayisi']:.5f}"
+        f"{mod_satiri}"
     )
     ax1.text(
         0.52,

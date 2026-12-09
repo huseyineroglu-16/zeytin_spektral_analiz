@@ -619,11 +619,27 @@ def smooth_arbitrary_spectrum(
     for seg in segments:
         if len(seg) >= window_length:
             seg_arr = np.asarray(seg, dtype=int)
-            smoothed[seg_arr] = savgol_filter(
-                r[seg_arr],
-                window_length=window_length,
-                polyorder=polyorder,
-            )
+            seg_wv = wv[seg_arr]
+            seg_r = r[seg_arr]
+            seg_diffs = np.diff(seg_wv)
+            if seg_diffs.size == 0 or np.allclose(seg_diffs, seg_diffs[0], rtol=1e-6, atol=1e-9):
+                smoothed[seg_arr] = savgol_filter(
+                    seg_r,
+                    window_length=window_length,
+                    polyorder=polyorder,
+                )
+            else:
+                half = window_length // 2
+                n_seg = seg_arr.size
+                for k in range(n_seg):
+                    start = max(0, min(k - half, n_seg - window_length))
+                    end = start + window_length
+                    dx = seg_wv[start:end] - seg_wv[k]
+                    scale = max(float(np.max(np.abs(dx))), 1e-12)
+                    u = dx / scale
+                    design = np.vander(u, N=polyorder + 1, increasing=True)
+                    coef, *_ = np.linalg.lstsq(design, seg_r[start:end], rcond=None)
+                    smoothed[seg_arr[k]] = float(coef[0])
 
     return smoothed
 

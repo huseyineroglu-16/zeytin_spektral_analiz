@@ -425,7 +425,7 @@ def _build_olive_sheet_bundle(
             junction_nm=1000.0,
             threshold=float(splice_esigi),
         )
-        ref_cols = cols if len(cols) >= 3 else None
+        ref_cols = [c for c in cols if c != default_sample] if len(cols) >= 3 else None
         splice_preview = build_three_way_splice_preview(
             df_raw,
             pair_cols=(default_a, default_b),
@@ -465,7 +465,39 @@ def _build_olive_sheet_bundle(
         "sensitive_pairs": sensitive_pairs,
         "diagnostics": diagnostics,
         "splice_preview": splice_preview,
+        "tree_cv": None,
     }
+
+
+def _serialize_tree_cv_for_client(tree_cv: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Bağımsız ağaç çapraz doğrulaması özetini istemci JSON biçimine dönüştürür."""
+    if not tree_cv:
+        return {
+            "uygulanabilir": False,
+            "mesaj": "Bağımsız ağaç çapraz doğrulaması için yeterli ağaç/tekrar metaverisi bulunmuyor.",
+        }
+    cm_df = tree_cv.get("karisiklik_matrisi")
+    cm_payload = {"labels": [], "values": []}
+    if isinstance(cm_df, pd.DataFrame) and not cm_df.empty:
+        cm_payload = {
+            "labels": [str(lbl) for lbl in cm_df.index.tolist()],
+            "values": _json_safe(cm_df.to_numpy(dtype=int)),
+        }
+    return _json_safe(
+        {
+            "uygulanabilir": bool(tree_cv.get("uygulanabilir", False)),
+            "mesaj": str(tree_cv.get("mesaj", "")),
+            "toplam_agac_sayisi": int(tree_cv.get("toplam_agac_sayisi", 0)),
+            "degerlendirilen_agac_sayisi": int(tree_cv.get("degerlendirilen_agac_sayisi", 0)),
+            "degerlendirilen_spektrum_sayisi": int(tree_cv.get("degerlendirilen_spektrum_sayisi", 0)),
+            "cesitler": list(tree_cv.get("cesitler", [])),
+            "agac_dogruluk_orani": tree_cv.get("agac_dogruluk_orani"),
+            "spektrum_dogruluk_orani": tree_cv.get("spektrum_dogruluk_orani"),
+            "karisiklik_matrisi": cm_payload,
+            "karisan_ciftler": list(tree_cv.get("karisan_ciftler", [])),
+            "agac_sonuclari": tree_cv.get("agac_sonuclari_df"),
+        }
+    )
 
 
 def _serialize_sheet_for_client(
@@ -516,6 +548,7 @@ def _serialize_sheet_for_client(
         "sensitive_pairs": bundle["sensitive_pairs"],
         "splice_duyarli_ornekler": list(splice_duyarli_ornekler),
         "splice_validation": _json_safe(bundle["splice_val_df"]),
+        "tree_cv": _serialize_tree_cv_for_client(bundle.get("tree_cv")),
         "records": [r.to_dict() for r in bundle["records"]],
     }
     if bundle.get("diagnostics") is not None:
@@ -797,7 +830,7 @@ def _handle_analyze(body: Mapping[str, Any]) -> dict[str, Any]:
     cols = [str(c) for c in df_masked.columns]
     default_sample = cols[0]
     default_pair = pair_cols if pair_cols is not None else (cols[0], cols[1])
-    ref_cols = cols if len(cols) >= 3 else None
+    ref_cols = [c for c in cols if c != default_sample] if len(cols) >= 3 else None
 
     splice_preview = build_three_way_splice_preview(
         df_masked,
@@ -858,6 +891,7 @@ def _handle_analyze(body: Mapping[str, Any]) -> dict[str, Any]:
         "sensitive_pairs": sensitive_pairs,
         "diagnostics": diagnostics,
         "splice_preview": splice_preview,
+        "tree_cv": result.get("tree_cv"),
     }
 
     analysis_id = f"gen_{uuid.uuid4().hex[:12]}"
@@ -954,7 +988,7 @@ def _handle_splice_preview(body: Mapping[str, Any]) -> dict[str, Any]:
     profile: AnalizProfili = entry["profile"]
     junction_nm = float(body.get("junction_nm") if body.get("junction_nm") is not None else profile.junction_nm)
     deadband = float(body.get("deadband") if body.get("deadband") is not None else profile.splice_esigi)
-    ref_cols = cols if len(cols) >= 3 else None
+    ref_cols = [c for c in cols if c != col_a] if len(cols) >= 3 else None
 
     preview = build_three_way_splice_preview(
         df_raw=df_masked,
@@ -1002,7 +1036,7 @@ def _handle_satellite_preview(body: Mapping[str, Any]) -> dict[str, Any]:
     splice_modu = str(body.get("splice_modu") or profile.splice_modu or "multiplicative")
     deadband = float(body.get("deadband") if body.get("deadband") is not None else profile.splice_esigi)
     junction_nm = float(body.get("junction_nm") if body.get("junction_nm") is not None else profile.junction_nm)
-    ref_cols = cols if len(cols) >= 3 else None
+    ref_cols = [c for c in cols if c != col_a] if len(cols) >= 3 else None
 
     sat_res = preview_satellite_impact(
         df_raw=df_masked,
@@ -1140,7 +1174,7 @@ def _handle_export(body: Mapping[str, Any]) -> tuple[bytes, str, str]:
                 "overlay_raw": overlay_raw,
                 "selected_metrics_summary": summary_map,
                 "valid_band_count": int(m_res["gecerli_bant_sayisi"]),
-                "wavelength_unit": profile.dalga_boyu_birimi,
+                "wavelength_unit": "nm",
             }
         elif figure_kind == "heatmap":
             hm_metric = str(body.get("heatmap_metric") or selected_metrics[0])
